@@ -168,3 +168,30 @@ export function numberOr(raw: string, low: number, high: number, fallback: numbe
   if (!Number.isFinite(n) || raw.trim() === "") return fallback;
   return Math.min(high, Math.max(low, n));
 }
+
+/** Kurzform für die Spalten der Vorhersage: „Do“ und „31“. */
+export function dayParts(iso: string): { name: string; date: string } {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? { name: "", date: "" } : { name: DAYS[d.getDay()]!, date: pad(d.getDate()) };
+}
+
+/** Lage des Temperaturbalkens in Prozent (0 = wärmster Wert aller Tage, 100 = kältester). */
+export function tempSpan(items: ForecastItem[], item: ForecastItem): { top: number; height: number } | null {
+  const num = (v: number | null | undefined): v is number => typeof v === "number" && Number.isFinite(v);
+  if (!num(item.temperature) || !num(item.templow)) return null;
+  const all = items.flatMap((i) => [i.temperature, i.templow]).filter(num);
+  const max = Math.max(...all);
+  const range = Math.max(max - Math.min(...all), 1);
+  const height = Math.max((Math.abs(item.temperature - item.templow) / range) * 100, 10);
+  const top = ((max - Math.max(item.temperature, item.templow)) / range) * 100;
+  return { top: Math.min(top, 100 - height), height };
+}
+
+/** Füllhöhe des Regenfelds in Prozent. */
+export function rainFill(mm: number | null | undefined, full: number): number {
+  return !mm || mm <= 0 ? 0 : Math.max(12, Math.min(100, Math.round((mm / full) * 100)));
+}
+
+export function formatMm(mm: number | null | undefined): string {
+  return mm === null || mm === undefined ? "" : mm.toFixed(1).replace(".", ",");
+}

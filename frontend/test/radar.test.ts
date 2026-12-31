@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { formatMm, rainFill, tempSpan } from "../src/shared/format.ts";
 import { windyUrl, wmsImageUrl } from "../src/shared/radar.ts";
 
 const box = { west: 1, south: 2, east: 3, north: 4 };
@@ -17,4 +18,19 @@ test("Windy zeigt das Radar am Ort", () => {
   const u = new URL(windyUrl(52.44, 13.58, 8));
   assert.equal(u.searchParams.get("overlay"), "radar");
   assert.equal(u.searchParams.get("lat"), "52.440");
+});
+
+test("Vorhersage: Temperaturbalken und Regenfeld", () => {
+  const days = [
+    { datetime: "a", temperature: 8, templow: 4 },
+    { datetime: "b", temperature: 2, templow: 0 },
+  ];
+  assert.deepEqual(tempSpan(days, days[0]!), { top: 0, height: 50 });
+  assert.deepEqual(tempSpan(days, days[1]!), { top: 75, height: 25 });
+  assert.equal(tempSpan(days, { datetime: "c", temperature: 3 }), null);
+  assert.equal(rainFill(0, 5), 0);
+  assert.equal(rainFill(2.5, 5), 50);
+  assert.equal(rainFill(20, 5), 100);
+  assert.equal(formatMm(2.5), "2,5");
+  assert.equal(formatMm(null), "");
 });

@@ -7,11 +7,11 @@ Home-Assistant-Integration mit eigenem Menüpunkt **Wetter**: Wetter und Vorhers
 | Was | Quelle |
 | --- | --- |
 | Aktuelles Wetter, stündliche und tägliche Vorhersage | eine Wetterentität in Home Assistant (z. B. `weather.berlin_brandenburg` aus der DWD-Integration); im Panel frei wählbar |
-| Radarkarte | DWD-GeoServer (WMS) auf einer CARTO-/OpenStreetMap-Karte, im Panel umschaltbar auf Windy |
+| Radarkarte | DWD-GeoServer (WMS) auf der amtlichen Karte basemap.de (ohne Schlüssel), im Panel umschaltbar auf Windy |
 | „Regen in x Minuten“ | Radarwert am eigenen Standort (WMS GetFeatureInfo) für jetzt und die nächsten zwei Stunden |
 | Warnungen | DWD-GeoServer (WFS, Ebene `dwd:Warnungen_Gemeinden`) für eine Warnzelle |
 
-Quelle der DWD-Daten: Deutscher Wetterdienst, Nutzungsbedingungen siehe <https://www.dwd.de/copyright>. Kartenhintergrund: © OpenStreetMap.
+Quelle der DWD-Daten: Deutscher Wetterdienst, Nutzungsbedingungen siehe <https://www.dwd.de/copyright>. Kartenhintergrund: © GeoBasis-DE / BKG, CC BY 4.0.
 
 ## Installation
 

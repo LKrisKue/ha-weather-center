@@ -5,16 +5,17 @@ import leafletCss from "leaflet/dist/leaflet.css";
 import {
   LEVEL_NAME,
   buildFrames,
-  conditionIcon,
+  dayParts,
+  formatMm,
+  rainFill,
+  tempSpan,
   conditionLabel,
-  formatDay,
   formatHour,
   formatTemp,
   formatWhen,
   levelTone,
   nowIndex,
   numberOr,
-  precipText,
   rainBar,
   rainHeadline,
   sortWarnings,
@@ -25,6 +26,7 @@ import { windyUrl } from "../shared/radar.ts";
 import { baseStyles } from "../shared/styles.ts";
 import type { Hass, Settings, Snapshot } from "../shared/types.ts";
 import { RadarMap } from "./map.ts";
+import { sceneStyles, weatherIcon, weatherScene } from "./scene.ts";
 import { panelStyles } from "./styles.ts";
 
 type Tab = "overview" | "radar" | "forecast" | "settings";
@@ -42,7 +44,7 @@ function storedSource(): Source {
 
 @customElement("weather-center-panel")
 export class WeatherCenterPanel extends LitElement {
-  static styles = [unsafeCSS(leafletCss), baseStyles, panelStyles];
+  static styles = [unsafeCSS(leafletCss), baseStyles, panelStyles, sceneStyles];
 
   @property({ attribute: false }) hass?: Hass;
   @property({ type: Boolean }) narrow = false;
@@ -267,11 +269,9 @@ export class WeatherCenterPanel extends LitElement {
     const windUnit = (w["wind_speed_unit"] as string | undefined) ?? "km/h";
     const dir = windDirection(w["wind_bearing"] as number | undefined);
     return html`<section class="card">
+      ${this.scene(d)}
       <div class="hero">
-        <ha-icon icon=${conditionIcon(w.condition)}></ha-icon>
-        <span class="temp">${formatTemp(w.temperature, unit)}</span>
         <div>
-          <div class="headline">${conditionLabel(w.condition)}</div>
           <div class="facts">
             ${w.humidity !== undefined ? html`<span>Luftfeuchte ${Math.round(w.humidity)} %</span>` : nothing}
             ${w["wind_speed"] !== undefined
@@ -412,43 +412,89 @@ export class WeatherCenterPanel extends LitElement {
 
   // ------------------------------------------------------------------ Vorhersage
 
+  private get night(): boolean {
+    return this.hass?.states["sun.sun"]?.state === "below_horizon";
+  }
+
+  private scene(d: Snapshot): TemplateResult | typeof nothing {
+    const w = d.weather;
+    if (!w.condition) return nothing;
+    const t = w.temperature;
+    return html`<div class="banner-scene">
+      ${weatherScene(w.condition, this.night)}
+      <div class="over">
+        ${t === undefined || t === null
+          ? nothing
+          : html`<span class="big">${t.toFixed(1).replace(".", ",")} ${(w["temperature_unit"] as string | undefined) ?? "°C"}</span>`}
+        <span class="cond">${conditionLabel(w.condition)}</span>
+      </div>
+    </div>`;
+  }
+
+  private rainCell(mm: number | null | undefined, full: number): TemplateResult {
+    return html`<span class="mm ${mm ? "" : "none"}" title="Niederschlag in mm"
+      ><i style="height:${rainFill(mm, full)}%"></i><b>${formatMm(mm)}</b></span
+    >`;
+  }
+
   private forecastView(d: Snapshot): TemplateResult {
     const unit = (d.weather["temperature_unit"] as string | undefined) ?? "°C";
-    return html`<div class="stack">
-      <section class="card">
-        <h2>Stündlich</h2>
-        ${d.hourly.length
-          ? html`<div class="hours">
-              ${d.hourly.slice(0, 36).map(
-                (h) => html`<div class="hour">
-                  <span>${formatHour(h.datetime)}</span>
-                  <ha-icon icon=${conditionIcon(h.condition)}></ha-icon>
-                  <span class="t">${formatTemp(h.temperature, unit)}</span>
-                  <span class="small">${precipText(h) || "trocken"}</span>
-                </div>`,
-              )}
-            </div>`
-          : html`<div class="empty">Die Wetterentität liefert keine stündliche Vorhersage.</div>`}
-      </section>
-      <section class="card">
-        <h2>Nächste Tage</h2>
-        ${d.daily.length
-          ? html`<div class="days">
-              ${d.daily.map(
-                (x) => html`<div>
-                  <span class="label">${formatDay(x.datetime)}</span>
-                  <ha-icon icon=${conditionIcon(x.condition)}></ha-icon>
-                  <span>${conditionLabel(x.condition)}</span>
-                  <span class="pr"
-                    ><strong>${formatTemp(x.temperature, unit)}</strong>${x.templow !== null && x.templow !== undefined ? ` / ${formatTemp(x.templow, unit)}` : ""}
-                    ${precipText(x) ? html`<span class="small"> · ${precipText(x)}</span>` : nothing}</span
-                  >
-                </div>`,
-              )}
-            </div>`
-          : html`<div class="empty">Die Wetterentität liefert keine Tagesvorhersage.</div>`}
-      </section>
-    </div>`;
+    const hours = d.hourly.slice(0, 48);
+    const temps = hours.map((h) => h.temperature).filter((t): t is number => typeof t === "number");
+    const warm = Math.max(...temps);
+    const range = Math.max(warm - Math.min(...temps), 1);
+    let lastDay = "";
+    return html`<section class="card fc-card">
+      ${this.scene(d)}
+      ${d.daily.length
+        ? html`<div class="fc-days" role="list" aria-label="Nächste Tage" tabindex="0">
+            ${d.daily.map((x) => {
+              const day = dayParts(x.datetime);
+              const span = tempSpan(d.daily, x);
+              return html`<div class="fc-day" role="listitem">
+                <span class="name">${day.name}</span><span class="date">${day.date}</span>
+                <span class="ic" role="img" aria-label=${conditionLabel(x.condition)}>${weatherIcon(x.condition)}</span>
+                <strong>${formatTemp(x.temperature, unit)}</strong>
+                <span class="range">${span ? html`<i style="top:${span.top}%;height:${span.height}%"></i>` : nothing}</span>
+                <span class="low">${formatTemp(x.templow, unit)}</span>
+                ${this.rainCell(x.precipitation, 5)}
+              </div>`;
+            })}
+          </div>`
+        : html`<div class="empty">Die Wetterentität liefert keine Tagesvorhersage.</div>`}
+      <hr />
+      ${hours.length
+        ? html`<div class="fc-hours" role="list" aria-label="Stündlich" tabindex="0">
+            ${hours.map((h) => {
+              const day = dayParts(h.datetime).name;
+              const first = day !== lastDay;
+              lastDay = day;
+              const shift = typeof h.temperature === "number" ? ((warm - h.temperature) / range) * 16 : 0;
+              return html`<div class="fc-hour" role="listitem">
+                <span class="name ${first ? "pill-day" : ""}" title=${formatHour(h.datetime)}>${first ? day : formatHour(h.datetime).slice(0, 2)}</span>
+                <span class="curve" style="transform:translateY(${shift}px)">
+                  <span class="ic" role="img" aria-label=${conditionLabel(h.condition)}>${weatherIcon(h.condition, this.isNight(h.datetime))}</span>
+                  <strong>${formatTemp(h.temperature, unit)}</strong>
+                </span>
+                ${this.rainCell(h.precipitation, 1)}
+                <span class="prob">${typeof h.precipitation_probability === "number" ? `${Math.round(h.precipitation_probability)}%` : ""}</span>
+              </div>`;
+            })}
+          </div>`
+        : html`<div class="empty">Die Wetterentität liefert keine stündliche Vorhersage.</div>`}
+      <span class="small">Blau: Niederschlag in mm, bei den Stunden darunter die Regenwahrscheinlichkeit. Zum Weiterblättern wischen.</span>
+    </section>`;
+  }
+
+  /** Nachtsymbol je Stunde, geschätzt aus den nächsten Sonnenzeiten von Home Assistant. */
+  private isNight(iso: string): boolean {
+    const a = this.hass?.states["sun.sun"]?.attributes;
+    const mins = (v: unknown) => {
+      const t = new Date(String(v ?? ""));
+      return Number.isNaN(t.getTime()) ? null : t.getHours() * 60 + t.getMinutes();
+    };
+    const [t, rise, set] = [mins(iso), mins(a?.["next_rising"]), mins(a?.["next_setting"])];
+    return t !== null && rise !== null && set !== null && (t < rise || t >= set);
   }
 
   // ------------------------------------------------------------------ Einstellungen

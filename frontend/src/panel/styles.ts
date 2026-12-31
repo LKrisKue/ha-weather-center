@@ -16,15 +16,6 @@ export const panelStyles = css`
     align-items: center;
     gap: 16px 28px;
   }
-  .hero ha-icon {
-    --mdc-icon-size: 64px;
-    color: var(--wc-accent);
-  }
-  .hero .temp {
-    font-size: 54px;
-    font-weight: 700;
-    line-height: 1;
-  }
   .facts {
     display: flex;
     flex-wrap: wrap;
@@ -152,47 +143,133 @@ export const panelStyles = css`
     margin-left: 6px;
     color: var(--wc-accent);
   }
-  .hours {
-    display: flex;
-    gap: 8px;
-    overflow-x: auto;
-    padding-bottom: 6px;
+  .leaflet-tile-pane .base {
+    filter: grayscale(0.65) brightness(1.05);
   }
-  .hour {
-    flex: none;
-    width: 78px;
+  .fc-card hr {
+    width: 100%;
+    margin: 4px 0;
+    border: 0;
+    border-top: 1px solid var(--wc-line);
+  }
+  .fc-days,
+  .fc-hours {
+    display: flex;
+    overflow-x: auto;
+    margin: 0 -12px;
+    scroll-snap-type: x proximity;
+    scrollbar-width: none;
+  }
+  .fc-days::-webkit-scrollbar,
+  .fc-hours::-webkit-scrollbar {
+    display: none;
+  }
+  .fc-day,
+  .fc-hour {
+    flex: 1 0 20%;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 4px;
-    padding: 10px 4px;
-    border-radius: 12px;
-    border: 1px solid var(--wc-line);
-    font-size: 13px;
+    gap: 6px;
+    scroll-snap-align: start;
+    font-size: 16px;
   }
-  .hour ha-icon {
-    --mdc-icon-size: 26px;
-    color: var(--wc-accent);
+  .fc-hour {
+    flex-basis: 12.5%;
+    font-size: 15px;
   }
-  .hour .t {
-    font-size: 17px;
+  @media (min-width: 700px) {
+    .fc-day {
+      flex-basis: 10%;
+    }
+    .fc-hour {
+      flex-basis: 5.5%;
+    }
+  }
+  .fc-day strong,
+  .fc-hour strong {
     font-weight: 700;
   }
-  .days > div {
-    display: grid;
-    grid-template-columns: minmax(90px, 1fr) 36px minmax(80px, 2fr) auto;
-    align-items: center;
-    gap: 10px;
-    padding: 10px 0;
-    border-top: 1px solid var(--wc-line);
+  .fc-day .date,
+  .fc-day .low {
+    color: var(--wc-muted);
+  }
+  .fc-day .date {
     font-size: 14px;
+    margin-top: -4px;
   }
-  .days > div:first-child {
-    border-top: 0;
+  .fc-day .low {
+    font-weight: 600;
   }
-  .days ha-icon {
-    --mdc-icon-size: 26px;
-    color: var(--wc-accent);
+  .fc-day .ic {
+    width: 40px;
+    height: 42px;
+  }
+  .fc-hour .ic {
+    width: 26px;
+    height: 28px;
+  }
+  .range {
+    position: relative;
+    width: 8px;
+    height: 54px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--wc-muted) 18%, transparent);
+  }
+  .range i {
+    position: absolute;
+    left: 0;
+    right: 0;
+    border-radius: 4px;
+    background: var(--wc-muted);
+  }
+  .fc-hour .name {
+    min-height: 26px;
+    line-height: 26px;
+  }
+  .fc-hour .pill-day {
+    padding: 0 8px;
+    border-radius: 999px;
+    background: #2f7fd6;
+    color: #fff;
+    font-size: 14px;
+    font-weight: 700;
+  }
+  .curve {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    margin-bottom: 18px;
+  }
+  .mm {
+    position: relative;
+    width: 82%;
+    max-width: 56px;
+    height: 22px;
+    border-radius: 5px;
+    overflow: hidden;
+    text-align: center;
+    font-size: 14px;
+    line-height: 22px;
+    color: var(--wc-rain);
+  }
+  .mm i {
+    position: absolute;
+    inset: auto 0 0;
+    background: color-mix(in srgb, #4a9fe0 26%, transparent);
+  }
+  .mm b {
+    position: relative;
+    font-weight: 500;
+  }
+  .mm.none {
+    opacity: 0.6;
+  }
+  .prob {
+    font-size: 13px;
+    color: var(--wc-rain);
   }
   .grid2 {
     display: grid;
@@ -234,16 +311,5 @@ export const panelStyles = css`
     display: flex;
     flex-direction: column;
     gap: 4px;
-  }
-  @media (max-width: 640px) {
-    .days > div {
-      grid-template-columns: 1fr 30px auto;
-    }
-    .days > div .pr {
-      display: none;
-    }
-    .hero .temp {
-      font-size: 44px;
-    }
   }
 `;

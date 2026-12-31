@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "weather_center"
-VERSION = "0.1.1"
+VERSION = "0.2.0"
 
 STORAGE_VERSION = 1
 ENTITY_PREFIX = "weather_center"

@@ -34,10 +34,11 @@ export class RadarMap {
   constructor(el: HTMLElement, private opts: MapOptions) {
     this.opacity = opts.opacity;
     this.map = L.map(el).setView([opts.lat, opts.lon], opts.zoom);
-    // Wie die Karten in Home Assistant: OpenStreetMap direkt sperrt Seiten ohne Referer, und den sendet HA nicht.
-    L.tileLayer("https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
+    // Amtliche Karte: braucht weder Schlüssel (wie CARTO) noch Referer (wie OpenStreetMap, HA sendet keinen).
+    L.tileLayer("https://sgx.geodatenzentrum.de/wmts_basemapde/tile/1.0.0/de_basemapde_web_raster_farbe/default/GLOBAL_WEBMERCATOR/{z}/{y}/{x}.png", {
       maxZoom: 14,
-      attribution: "© OpenStreetMap, © CARTO",
+      attribution: `© GeoBasis-DE / BKG (${new Date().getFullYear()}) CC BY 4.0`,
+      className: "base",
     }).addTo(this.map);
     L.circleMarker([opts.lat, opts.lon], {
       radius: 7,

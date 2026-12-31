@@ -13,6 +13,8 @@ export const baseStyles = css`
     --wc-card: var(--card-background-color, #fff);
     --wc-line: var(--divider-color, #e0e4dc);
     --wc-muted: var(--secondary-text-color, #5d6770);
+    /* Blau zur Hälfte mit der Textfarbe des Themas: lesbar in Hell und Dunkel */
+    --wc-rain: color-mix(in srgb, #2f8be0 72%, var(--primary-text-color, #1d2327));
     --wc-urgent: #c2410c;
     --wc-ok: #1f7a4d;
     --wc-wait: #b45f06;
