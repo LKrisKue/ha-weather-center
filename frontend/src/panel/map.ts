@@ -21,6 +21,10 @@ interface Entry {
 }
 
 const PARALLEL = 3;
+/** Antwortet der Dienst so lange nicht, gilt das Bild als fehlend. */
+const TIMEOUT_MS = 30_000;
+/** Das Radar misst im 1-km-Raster: feiner als 500 m je Bildpunkt anzufragen kostet nur Zeit. */
+const METERS_PER_PIXEL = 500;
 
 /** Karte mit dem DWD-Radar. Je Zeitschritt ein einziges Bild, alle vorab geladen: So flackert die Animation nicht. */
 export class RadarMap {
@@ -59,8 +63,9 @@ export class RadarMap {
     this.map.invalidateSize();
   }
 
+  /** Neue Zeitschritte. Geladen wird erst mit dem folgenden show(), damit dessen Bild zuerst kommt. */
   setFrames(isos: string[]): void {
-    this.reload(isos);
+    this.reset(isos);
   }
 
   show(iso: string): void {
@@ -89,14 +94,20 @@ export class RadarMap {
   }
 
   /** Alles für den aktuellen Ausschnitt neu laden. Das sichtbare Bild bleibt, bis Ersatz da ist. */
-  private reload(isos: string[] = [...this.entries.keys()]): void {
-    for (const e of this.entries.values()) if (e.overlay && e.overlay !== this.visible) e.overlay.remove();
-    this.entries = new Map(isos.map((iso) => [iso, { state: "wait" }]));
+  private reload(): void {
+    this.reset([...this.entries.keys()]);
     this.pump();
   }
 
+  private reset(isos: string[]): void {
+    for (const e of this.entries.values()) if (e.overlay && e.overlay !== this.visible) e.overlay.remove();
+    this.entries = new Map(isos.map((iso) => [iso, { state: "wait" }]));
+  }
+
   private pump(): void {
-    let free = PARALLEL - this.count("loading");
+    // Zuerst nur das gewünschte Bild, damit schnell etwas zu sehen ist; danach die übrigen.
+    const first = this.wanted === undefined ? undefined : this.entries.get(this.wanted)?.state;
+    let free = (first === "wait" || first === "loading" ? 1 : PARALLEL) - this.count("loading");
     if (free <= 0) return;
     const queue = [...this.entries].filter(([, e]) => e.state === "wait");
     queue.sort(([a], [b]) => Number(b === this.wanted) - Number(a === this.wanted));
@@ -109,15 +120,19 @@ export class RadarMap {
   private fetch(iso: string, entry: Entry): void {
     // Etwas Rand mitladen, damit beim Verschieben nicht sofort eine Lücke entsteht.
     const bounds = this.map.getBounds().pad(0.25);
-    const size = this.map.getSize().multiplyBy(1.5);
+    const full = this.map.getSize().multiplyBy(1.5);
     const sw = L.CRS.EPSG3857.project(bounds.getSouthWest());
     const ne = L.CRS.EPSG3857.project(bounds.getNorthEast());
     const box = { west: sw.x, south: sw.y, east: ne.x, north: ne.y };
+    const ground = (ne.x - sw.x) * Math.cos((this.map.getCenter().lat * Math.PI) / 180);
+    const size = full.multiplyBy(Math.min(1, ground / METERS_PER_PIXEL / full.x));
     entry.state = "loading";
     const overlay = L.imageOverlay(wmsImageUrl(this.opts.wms, this.opts.layer, box, size.x, size.y, iso), bounds, { opacity: 0 });
     entry.overlay = overlay;
+    const late = window.setTimeout(() => done("failed"), TIMEOUT_MS);
     const done = (state: State) => {
-      if (this.entries.get(iso) !== entry) return; // inzwischen überholt
+      window.clearTimeout(late);
+      if (this.entries.get(iso) !== entry || entry.state !== "loading") return; // inzwischen überholt
       entry.state = state;
       if (state === "failed") overlay.remove();
       this.reveal();

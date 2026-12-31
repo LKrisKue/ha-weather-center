@@ -27,7 +27,9 @@ export const baseStyles = css`
      Den Platz für Statusleiste und Notch hält Home Assistant selbst frei. */
   .topbar {
     position: sticky;
-    top: 0;
+    /* Beim Scrollen unter der Statusleiste halten; der Schatten füllt den Streifen darüber. */
+    top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
+    box-shadow: 0 calc(-1 * var(--safe-area-inset-top, env(safe-area-inset-top, 0px))) 0 0 var(--app-header-background-color, var(--wc-card));
     z-index: 2;
     display: flex;
     align-items: center;

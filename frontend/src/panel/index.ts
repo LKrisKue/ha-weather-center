@@ -404,8 +404,8 @@ export class WeatherCenterPanel extends LitElement {
             this.frameIndex = Number((e.target as HTMLInputElement).value);
           }}
         />
-        <label class="field" style="min-width:140px"
-          >Deckkraft
+        <label class="opacity"
+          ><span>Deckkraft</span>
           <input
             type="range"
             min="20"
@@ -415,7 +415,8 @@ export class WeatherCenterPanel extends LitElement {
               this.opacity = Number((e.target as HTMLInputElement).value);
               this.map?.setOpacity(this.opacity / 100);
             }}
-        /></label>
+          /><output>${this.opacity} %</output></label
+        >
       </div>
       <span class="small"
         >Ebene: ${d.radar.layer}. ${open ? `Lädt noch ${open} von ${total} Bildern.` : failed && failed < total ? `${failed} von ${total} Bildern fehlen.` : ""}

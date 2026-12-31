@@ -127,8 +127,22 @@ export const panelStyles = css`
     align-items: center;
     gap: 12px 16px;
   }
+  .opacity {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex: 1 1 100%;
+    max-width: 420px;
+    font-size: 14px;
+    color: var(--wc-muted);
+  }
+  .opacity output {
+    min-width: 44px;
+    text-align: right;
+  }
   .controls input[type="range"] {
     flex: 1 1 200px;
+    min-width: 0;
     min-height: 44px;
     accent-color: var(--wc-accent);
   }
