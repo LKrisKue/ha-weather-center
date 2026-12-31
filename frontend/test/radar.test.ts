@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { formatMm, formatSpan, rainFill, tempColor, tempSpan, windArrow, windDirection } from "../src/shared/format.ts";
+import { aqiBand, formatMm, formatSnow, formatSpan, rainFill, tempColor, tempSpan, windArrow, windDirection } from "../src/shared/format.ts";
 import { isNight, sunTimes } from "../src/shared/sun.ts";
 import { windyUrl, wmsImageUrl } from "../src/shared/radar.ts";
 
@@ -65,4 +65,14 @@ test("Dauer und Temperaturfarbe", () => {
   assert.equal(tempColor(-20), "rgb(96 125 214)");
   assert.equal(tempColor(0), "rgb(86 166 232)");
   assert.equal(tempColor(50), "rgb(226 92 56)");
+});
+
+test("Schnee und Luftindex", () => {
+  assert.equal(formatSnow(0), "");
+  assert.equal(formatSnow(0.3), "<0,5");
+  assert.equal(formatSnow(2.35), "2,4");
+  assert.equal(formatSnow(14.2), "14");
+  assert.equal(aqiBand(20).label, "gut");
+  assert.equal(aqiBand(21).label, "ordentlich");
+  assert.equal(aqiBand(140).label, "extrem schlecht");
 });

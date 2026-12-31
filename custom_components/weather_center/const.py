@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "weather_center"
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 STORAGE_VERSION = 1
 ENTITY_PREFIX = "weather_center"
@@ -17,6 +17,7 @@ LAYER_WMS_URL = "https://maps.dwd.de/geoserver/dwd/{layer}/wms"  # Angaben zu nu
 # Weitere Orte (nicht kommerziell frei, ohne Schlüssel, CC BY 4.0: open-meteo.com)
 OPEN_METEO = "open_meteo"  # Wert von weather_entity: Zuhause ebenfalls über Open-Meteo
 METEO_URL = "https://api.open-meteo.com/v1/forecast"
+AIR_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
 GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 PLACE_EVERY = 600
 MAX_PLACES = 12
@@ -51,6 +52,7 @@ DEFAULT_MAP_ZOOM = 8
 TICK_SECONDS = 60
 RADAR_EVERY = 300
 WARN_EVERY = 600
+AIR_EVERY = 3600  # die Vorhersage kommt nur einmal am Tag neu
 WEATHER_EVERY = 900
 CAPS_EVERY = 6 * 3600
 NOWCAST_STEP_MIN = 10

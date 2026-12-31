@@ -8,6 +8,7 @@ Home-Assistant-Integration mit eigenem Menüpunkt **Wetter**: Wetter und Vorhers
 | --- | --- |
 | Aktuelles Wetter, stündliche und tägliche Vorhersage | wählbar: Open-Meteo oder eine Wetterentität in Home Assistant (z. B. `weather.berlin_brandenburg` aus der DWD-Integration); im Panel frei wählbar |
 | Weitere Orte (Vorhersage und Ortssuche) | [Open-Meteo](https://open-meteo.com/), ohne Schlüssel, nur für nicht kommerzielle Nutzung, CC BY 4.0 |
+| Luftqualität und Pollen | Copernicus Atmosphere Monitoring Service (CAMS) über Open-Meteo; Pollenstufen nach MeteoSchweiz |
 | Radarkarte | DWD-GeoServer (WMS) auf der amtlichen Karte basemap.de (ohne Schlüssel), im Panel umschaltbar auf Windy |
 | „Regen in x Minuten“ | Radarwert am eigenen Standort (WMS GetFeatureInfo) für jetzt und die nächsten zwei Stunden |
 | Warnungen | DWD-GeoServer (WFS, Ebene `dwd:Warnungen_Gemeinden`) für die Koordinaten des Orts |

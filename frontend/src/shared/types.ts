@@ -64,6 +64,12 @@ export interface ForecastItem {
   wind_gust_speed?: number | null;
   wind_bearing?: number | string | null;
   humidity?: number | null;
+  apparent_temperature?: number | null;
+  apparent_templow?: number | null;
+  /** cm */
+  snowfall?: number | null;
+  /** cm */
+  snow_depth?: number | null;
   dew_point?: number | null;
   pressure?: number | null;
   cloud_coverage?: number | null;
@@ -81,6 +87,13 @@ export interface Layer {
   time: string | null;
 }
 
+export interface Air {
+  now?: { aqi?: number; pm2_5?: number; pm10?: number; no2?: number; o3?: number };
+  days?: { datetime: string; aqi: number | null }[];
+  /** Stufen je Tag, 0 = keine bis 4 = sehr stark; null außerhalb der Saison */
+  pollen?: { name: string; levels: (number | null)[] }[] | null;
+}
+
 export interface Snapshot {
   /** Kennung des gespeicherten Orts; fehlt beim Zuhause. */
   place?: string;
@@ -89,6 +102,7 @@ export interface Snapshot {
   weather: Record<string, unknown> & { condition?: string; temperature?: number; humidity?: number; name?: string };
   hourly: ForecastItem[];
   daily: ForecastItem[];
+  air?: Air;
   rain: Rain;
   series: SeriesPoint[];
   warnings: Warning[];

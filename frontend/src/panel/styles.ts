@@ -160,6 +160,86 @@ export const panelStyles = css`
   .leaflet-tile-pane .base {
     filter: grayscale(0.65) brightness(1.05);
   }
+  .snow {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--wc-rain);
+  }
+  .air {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .aqi {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 56px;
+    height: 56px;
+    border: 5px solid var(--c);
+    border-radius: 50%;
+    font-size: 20px;
+    font-weight: 700;
+  }
+  .air-parts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    gap: 10px 16px;
+    margin: 0;
+  }
+  .air-parts dt {
+    font-size: 12px;
+    color: var(--wc-muted);
+  }
+  .air-parts dd {
+    margin: 0;
+    font-weight: 600;
+  }
+  .air-parts small {
+    font-weight: 400;
+    color: var(--wc-muted);
+  }
+  .air-row {
+    display: grid;
+    grid-template-columns: 76px repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    align-items: center;
+    padding: 8px 0;
+    border-top: 1px solid var(--wc-line);
+    font-size: 12px;
+  }
+  .air-row:first-child {
+    border-top: 0;
+  }
+  .air-row > span:first-child {
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .air-row > span:not(:first-child) {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+    text-align: center;
+  }
+  .air-row i {
+    width: 34px;
+    height: 7px;
+    border-radius: 4px;
+  }
+  .lv {
+    display: flex;
+    gap: 2px;
+  }
+  .lv b {
+    width: 8px;
+    height: 7px;
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--wc-muted) 22%, transparent);
+  }
+  .lv b.on {
+    background: #d98a14;
+  }
   .places {
     display: flex;
     gap: 8px;

@@ -25,6 +25,7 @@ from .const import (
     OWS_URL,
     SEVERITY_LEVEL,
     WARN_TYPE,
+    AIR_URL,
     GEOCODE_URL,
     MAX_PLACES,
     METEO_URL,
@@ -339,12 +340,15 @@ _HOURLY = {
     "precipitation": "precipitation", "wind_speed_10m": "wind_speed", "wind_gusts_10m": "wind_gust_speed",
     "wind_direction_10m": "wind_bearing", "relative_humidity_2m": "humidity", "dew_point_2m": "dew_point",
     "pressure_msl": "pressure", "cloud_cover": "cloud_coverage",
+    "apparent_temperature": "apparent_temperature", "snowfall": "snowfall", "snow_depth": "snow_depth",
 }
 _DAILY = {
     "temperature_2m_max": "temperature", "temperature_2m_min": "templow", "precipitation_sum": "precipitation",
     "precipitation_probability_max": "precipitation_probability", "wind_speed_10m_max": "wind_speed",
     "wind_gusts_10m_max": "wind_gust_speed", "wind_direction_10m_dominant": "wind_bearing",
     "uv_index_max": "uv_index", "sunshine_duration": "sun_duration",
+    "apparent_temperature_max": "apparent_temperature", "apparent_temperature_min": "apparent_templow",
+    "snowfall_sum": "snowfall",
 }
 _CURRENT = {
     "temperature_2m": "temperature", "apparent_temperature": "apparent_temperature",
@@ -414,11 +418,16 @@ def parse_meteo(payload: dict[str, Any], now: datetime) -> dict[str, Any]:
     per_day: dict[str, list[dict[str, Any]]] = {}
     for row in _columns(payload.get("hourly") or {}, _HOURLY):
         stamp = row.pop("time")
+        if "snow_depth" in row:
+            row["snow_depth"] = round(row["snow_depth"] * 100, 1)  # m → cm wie der Neuschnee
         per_day.setdefault(stamp[:10], []).append(row)
         at = datetime.fromisoformat(stamp).replace(tzinfo=UTC) - offset
         if at > now - timedelta(hours=1) and len(hourly) < 48:
             item = {k: v for k, v in row.items() if k not in ("code", "is_day")}
             hourly.append({"datetime": iso_z(at), "condition": wmo_condition(row.get("code"), row.get("is_day")), **item})
+
+    if hourly and "snow_depth" in hourly[0]:
+        weather["snow_depth"] = hourly[0]["snow_depth"]
 
     daily: list[dict[str, Any]] = []
     for row in _columns(payload.get("daily") or {}, _DAILY):
@@ -433,6 +442,65 @@ def parse_meteo(payload: dict[str, Any], now: datetime) -> dict[str, Any]:
         # Mittag ohne Zeitzone: So bleibt es überall derselbe Kalendertag.
         daily.append({"datetime": f"{day}T12:00:00", "condition": wmo_condition(row.get("code")), **item})
     return {"weather": weather, "hourly": hourly, "daily": daily}
+
+
+# Grenzen für schwach, mäßig, stark, sehr stark (Tagesmittel, Pollen/m³) nach MeteoSchweiz, Stand 2024.
+# Für Olive gibt es dort keine Klassen; sie kommt in Deutschland kaum vor und bleibt weg.
+POLLEN = {
+    "alder_pollen": ("Erle", (1, 11, 70, 250)),
+    "birch_pollen": ("Birke", (1, 11, 70, 300)),
+    "grass_pollen": ("Gräser", (1, 20, 50, 150)),
+    "mugwort_pollen": ("Beifuß", (1, 6, 15, 50)),
+    "ragweed_pollen": ("Ambrosia", (1, 6, 11, 40)),
+}
+_AIR = {"european_aqi": "aqi", "pm2_5": "pm2_5", "pm10": "pm10", "nitrogen_dioxide": "no2", "ozone": "o3"}
+
+
+def air_url(lat: float, lon: float) -> str:
+    q = {
+        "latitude": f"{lat:.3f}",
+        "longitude": f"{lon:.3f}",
+        "hourly": ",".join([*_AIR, *POLLEN]),
+        "timezone": "auto",
+        "forecast_days": 4,
+    }
+    return f"{AIR_URL}?{urlencode(q)}"
+
+
+def pollen_level(value: float, limits: tuple[int, ...]) -> int:
+    """0 = keine bis 4 = sehr stark."""
+    return sum(round(value) >= limit for limit in limits)
+
+
+def parse_air(payload: dict[str, Any], now: datetime) -> dict[str, Any]:
+    """Luftwerte für jetzt, höchster Index je Tag und Pollenstufen je Tag. Ohne Werte bleibt „pollen“ leer (None)."""
+    offset = timedelta(seconds=payload.get("utc_offset_seconds") or 0)
+    hourly = payload["hourly"]
+    stamps = hourly["time"]
+    local = (now.astimezone(UTC) + offset).strftime("%Y-%m-%dT%H:00")
+    at = stamps.index(local) if local in stamps else None
+
+    def values(key: str, day: str | None = None) -> list[float]:
+        return [v for t, v in zip(stamps, hourly.get(key) or []) if v is not None and (day is None or t[:10] == day)]
+
+    current = {}
+    for src, dst in _AIR.items():
+        column = hourly.get(src) or []
+        if at is not None and at < len(column) and column[at] is not None:
+            current[dst] = column[at]
+    days = [d for d in sorted({t[:10] for t in stamps}) if d >= local[:10]]
+    pollen: list[dict[str, Any]] = []
+    for key, (name, limits) in POLLEN.items():
+        # Die Klassen gelten für Tagesmittel; angebrochene letzte Tage zählen erst ab zwölf Stunden.
+        per_day = [values(key, d) for d in days]
+        levels = [pollen_level(sum(v) / len(v), limits) if len(v) >= 12 else None for v in per_day]
+        if any(x is not None for x in levels):
+            pollen.append({"name": name, "levels": levels})
+    return {
+        "now": current,
+        "days": [{"datetime": f"{d}T12:00:00", "aqi": max(values("european_aqi", d), default=None)} for d in days],
+        "pollen": pollen or None,
+    }
 
 
 def geocode_url(query: str) -> str:

@@ -4,10 +4,13 @@ import leafletCss from "leaflet/dist/leaflet.css";
 
 import {
   LEVEL_NAME,
+  POLLEN_LABEL,
+  aqiBand,
   buildFrames,
   dayName,
   dayParts,
   formatMm,
+  formatSnow,
   formatSpan,
   rainFill,
   tempColor,
@@ -330,7 +333,7 @@ export class WeatherCenterPanel extends LitElement {
 
   private overviewView(d: Snapshot): TemplateResult {
     return html`<div class="stack ${this.loadingPlace ? "loading" : ""}">
-      ${this.currentCard(d)} ${d.warnings.length ? this.warningsCard(d) : nothing} ${this.hoursCard(d)} ${this.daysCard(d)}
+      ${this.currentCard(d)} ${d.warnings.length ? this.warningsCard(d) : nothing} ${this.hoursCard(d)} ${this.daysCard(d)} ${this.airCard(d)}
       ${d.series.some((p) => p.mmh > 0) || d.errors["radar"] ? this.rainCard(d) : nothing}
       ${d.warnings.length || !this.inGermany(d) || d.errors["warnings"] ? nothing : this.warningsCard(d)} ${this.errorsCard(d)}
       ${d.place || d.settings.weather_entity === "open_meteo"
@@ -369,6 +372,7 @@ export class WeatherCenterPanel extends LitElement {
               : nothing}
             ${w["pressure"] !== undefined ? html`<span>${Math.round(w["pressure"] as number)} ${(w["pressure_unit"] as string) ?? "hPa"}</span>` : nothing}
             ${w["apparent_temperature"] !== undefined ? html`<span>gefühlt ${formatTemp(w["apparent_temperature"] as number, unit)}</span>` : nothing}
+            ${typeof w["snow_depth"] === "number" && w["snow_depth"] >= 1 ? html`<span>Schneehöhe ${Math.round(w["snow_depth"])} cm</span>` : nothing}
           </div>
           <span class="small">${w.name ?? ""}</span>
         </div>
@@ -519,7 +523,10 @@ export class WeatherCenterPanel extends LitElement {
     const { lat, lon } = d.radar;
     const now = Date.now();
     const hours = d.hourly.map((h) => ({ h, ms: Date.parse(h.datetime) })).filter(({ ms }) => ms > now - 3_600_000).slice(0, 36);
-    const sub: Record<HourMode, string> = { weather: "Temperatur", rain: "Niederschlag in mm und Wahrscheinlichkeit", wind: "Wind und Böen in km/h" };
+    const sub: Record<HourMode, string> = {
+      weather: hours.some(({ h }) => typeof h.apparent_temperature === "number") ? "Temperatur, darunter gefühlt" : "Temperatur",
+      rain: hours.some(({ h }) => formatSnow(h.snowfall)) ? "Niederschlag in mm, Neuschnee in cm" : "Niederschlag in mm und Wahrscheinlichkeit",
+      wind: "Wind und Böen in km/h" };
     const cells: TemplateResult[] = [];
     hours.forEach(({ h, ms }, i) => {
       const at = new Date(ms);
@@ -561,7 +568,7 @@ export class WeatherCenterPanel extends LitElement {
     let body: TemplateResult;
     if (this.hourMode === "rain") {
       body = html`<span class="tube"><i style="height:${rainFill(h.precipitation, 2)}%"></i></span>
-        <strong>${formatMm(h.precipitation) || "–"}</strong><span class="prob">${typeof prob === "number" ? `${Math.round(prob)} %` : ""}</span>`;
+        <strong>${formatMm(h.precipitation) || "–"}</strong>${formatSnow(h.snowfall) ? html`<span class="snow">${formatSnow(h.snowfall)} cm</span>` : nothing}<span class="prob">${typeof prob === "number" ? `${Math.round(prob)} %` : ""}</span>`;
     } else if (this.hourMode === "wind") {
       const turn = windArrow(h.wind_bearing);
       body = html`<span class="ic arrow">${turn === null ? nothing : html`<ha-icon icon="mdi:navigation" style="transform:rotate(${turn}deg)"></ha-icon>`}</span>
@@ -571,7 +578,8 @@ export class WeatherCenterPanel extends LitElement {
     } else {
       body = html`<span class="ic" role="img" aria-label=${conditionLabel(h.condition)}>${weatherIcon(h.condition, night)}</span>
         <span class="prob">${typeof prob === "number" && prob >= 10 ? `${Math.round(prob)} %` : ""}</span>
-        <strong>${formatTemp(h.temperature)}</strong>`;
+        <strong>${formatTemp(h.temperature)}</strong>
+        ${typeof h.apparent_temperature === "number" ? html`<span class="muted">${formatTemp(h.apparent_temperature)}</span>` : nothing}`;
     }
     return html`<div class="h" role="listitem"><span class="when">${when}</span>${body}</div>`;
   }
@@ -582,6 +590,44 @@ export class WeatherCenterPanel extends LitElement {
       ${d.daily.length
         ? html`<div class="day-list">${d.daily.map((x) => this.dayRow(d, x))}</div>`
         : html`<div class="empty">Die Wetterentität liefert keine Tagesvorhersage.</div>`}
+    </section>`;
+  }
+
+  private airCard(d: Snapshot): TemplateResult | typeof nothing {
+    const air = d.air;
+    if (!air?.now) return nothing;
+    const { aqi, pm2_5, pm10, no2, o3 } = air.now;
+    const band = typeof aqi === "number" ? aqiBand(aqi) : null;
+    const parts = ([["Feinstaub PM2,5", pm2_5], ["Feinstaub PM10", pm10], ["Stickstoffdioxid", no2], ["Ozon", o3]] as [string, number | undefined][]).filter(([, v]) => typeof v === "number");
+    const days = air.days ?? [];
+    const pollen = (air.pollen ?? []).filter((p) => p.levels.some((l) => l));
+    if (!band && !air.pollen) return nothing;
+    return html`<section class="card">
+      <h2>Luft und Pollen</h2>
+      ${band
+        ? html`<div class="air">
+              <span class="aqi" style="--c:${band.color}">${Math.round(aqi!)}</span>
+              <div><div class="label">Luft ist ${band.label}</div><span class="small">Europäischer Index, je kleiner, desto besser</span></div>
+            </div>
+            <dl class="air-parts">${parts.map(([k, v]) => html`<div><dt>${k}</dt><dd>${Math.round(v!)} <small>µg/m³</small></dd></div>`)}</dl>`
+        : nothing}
+      <div class="air-table" role="table" aria-label="Luft und Pollen je Tag">
+        <div role="row" class="air-row small"><span role="columnheader"></span>${days.map((x) => html`<span role="columnheader">${dayName(x.datetime)}</span>`)}</div>
+        ${days.some((x) => x.aqi !== null)
+          ? html`<div role="row" class="air-row"><span role="rowheader">Luft</span>${days.map((x) =>
+              x.aqi === null ? html`<span role="cell">–</span>` : html`<span role="cell"><i style="background:${aqiBand(x.aqi).color}"></i>${aqiBand(x.aqi).label}</span>`,
+            )}</div>`
+          : nothing}
+        ${pollen.map(
+          (p) => html`<div role="row" class="air-row"><span role="rowheader">${p.name}</span>${p.levels.map((l) =>
+            l === null ? html`<span role="cell">–</span>` : html`<span role="cell"><span class="lv" aria-hidden="true">${[1, 2, 3, 4].map((n) => html`<b class=${n <= l ? "on" : ""}></b>`)}</span>${POLLEN_LABEL[l]}</span>`,
+          )}</div>`,
+        )}
+      </div>
+      ${pollen.length
+        ? nothing
+        : html`<span class="small">${air.pollen ? "Kein nennenswerter Pollenflug in den nächsten Tagen." : "Zurzeit gibt es keine Pollenvorhersage, sie läuft nur in der Saison."}</span>`}
+      <span class="small">Quelle: Copernicus Atmosphere Monitoring Service (CAMS) über Open-Meteo${pollen.length ? ", Stufen nach MeteoSchweiz" : ""}.</span>
     </section>`;
   }
 
@@ -597,9 +643,12 @@ export class WeatherCenterPanel extends LitElement {
     const pct = (v: number | null | undefined) => (typeof v === "number" ? `${Math.round(v)} %` : "");
     const more: [string, string][] = [
       ["Wetter", conditionLabel(x.condition)],
+      ["Gefühlt", typeof x.apparent_temperature === "number" ? (typeof x.apparent_templow === "number" ? `${formatTemp(x.apparent_templow)} bis ${formatTemp(x.apparent_temperature)}` : formatTemp(x.apparent_temperature)) : ""],
+      ["Neuschnee", formatSnow(x.snowfall) ? `${formatSnow(x.snowfall)} cm` : ""],
       ["Böen", typeof x.wind_gust_speed === "number" ? `bis ${Math.round(x.wind_gust_speed)} km/h` : ""],
       ["Regendauer", formatSpan(x.precipitation_duration)],
       ["Luftfeuchte", pct(x.humidity)],
+      ["Sonne", typeof x.sun_duration === "number" ? formatSpan(x.sun_duration) : ""],
       ["Taupunkt", typeof x.dew_point === "number" ? formatTemp(x.dew_point) : ""],
       ["Luftdruck", typeof x.pressure === "number" ? `${Math.round(x.pressure)} hPa` : ""],
       ["Bewölkung", pct(x.cloud_coverage)],
@@ -626,8 +675,9 @@ export class WeatherCenterPanel extends LitElement {
         <span class="high">${formatTemp(x.temperature)}</span>
         <span class="extra">
           ${typeof x.precipitation === "number" ? html`<span><ha-icon icon="mdi:water"></ha-icon>${formatMm(x.precipitation)} mm</span>` : nothing}
+          ${formatSnow(x.snowfall) ? html`<span class="snow"><ha-icon icon="mdi:snowflake"></ha-icon>${formatSnow(x.snowfall)} cm</span>` : nothing}
           ${wind ? html`<span><ha-icon icon="mdi:weather-windy"></ha-icon>${wind}</span>` : nothing}
-          ${typeof x.sun_duration === "number" ? html`<span><ha-icon icon="mdi:white-balance-sunny"></ha-icon>${formatSpan(x.sun_duration)}</span>` : nothing}
+          ${typeof x.sun_duration === "number" && !formatSnow(x.snowfall) ? html`<span><ha-icon icon="mdi:white-balance-sunny"></ha-icon>${formatSpan(x.sun_duration)}</span>` : nothing}
           <ha-icon class="chev" icon="mdi:chevron-down"></ha-icon>
         </span>
       </summary>

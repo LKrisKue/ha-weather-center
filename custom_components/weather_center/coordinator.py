@@ -18,6 +18,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    AIR_EVERY,
     CAPS_EVERY,
     ENTITY_PREFIX,
     DOMAIN,
@@ -47,9 +48,11 @@ from .logic import (
     parse_feature_value,
     parse_time_dimension,
     parse_warnings,
+    air_url,
     bare_name,
     geocode_url,
     meteo_url,
+    parse_air,
     parse_geocode,
     parse_meteo,
     per_hour,
@@ -81,6 +84,7 @@ class WeatherCenter:
         self.weather: dict[str, Any] = {}
         self.hourly: list[dict[str, Any]] = []
         self.daily: list[dict[str, Any]] = []
+        self.air: dict[str, Any] = {}
         self.rain: dict[str, Any] = {}
         self.series: list[dict[str, Any]] = []
         self.warnings: list[dict[str, Any]] = []
@@ -174,6 +178,8 @@ class WeatherCenter:
                 await self._refresh_caps()
             if self._due_now("radar", RADAR_EVERY, now, force):
                 await self._refresh_radar()
+            if self._due_now("air", AIR_EVERY, now, force):
+                await self._refresh_air()
             if self._due_now("warnings", WARN_EVERY, now, force):
                 await self._refresh_warnings()
             self._changed()
@@ -329,7 +335,7 @@ class WeatherCenter:
         cfg, now = self.settings, dt_util.now()
         errors: dict[str, str] = {}
         out: dict[str, Any] = {"weather": old.get("weather", {}), "hourly": old.get("hourly", []),
-                               "daily": old.get("daily", []), "rain": {}, "series": [], "warnings": [],
+                               "daily": old.get("daily", []), "air": old.get("air", {}), "rain": {}, "series": [], "warnings": [],
                                "warning_level": 0, "errors": errors}
 
         def note(key: str, err: Exception) -> None:
@@ -341,6 +347,12 @@ class WeatherCenter:
                 out["weather"]["name"] = place["name"]
             except Exception as err:  # noqa: BLE001
                 note("weather", err)
+
+        async def air() -> None:
+            try:
+                out["air"] = parse_air(await self._fetch(air_url(lat, lon), as_json=True), now)
+            except Exception as err:  # noqa: BLE001
+                note("air", err)
 
         async def radar() -> None:
             times = [t for t in (parse_iso(x) for x in self.radar_times) if t]
@@ -359,10 +371,20 @@ class WeatherCenter:
                 note("warnings", err)
 
         # Radarwerte und Warnungen des DWD gelten nur für Deutschland.
-        await asyncio.gather(forecast(), *((radar(), warn()) if place["country"] == "DE" else ()))
+        await asyncio.gather(forecast(), air(), *((radar(), warn()) if place["country"] == "DE" else ()))
         return out
 
     # ------------------------------------------------------------------ Warnungen
+
+    async def _refresh_air(self) -> None:
+        cfg = self.settings
+        try:
+            url = air_url(cfg["latitude"], cfg["longitude"])
+            self.air = parse_air(await self._fetch(url, as_json=True), dt_util.now())
+            self._ok("air")
+        except Exception as err:  # noqa: BLE001 - die letzten Werte bleiben stehen
+            self._fail("air", err)
+            self._due["air"] = dt_util.now().timestamp() + 600
 
     async def _warnings_at(self, lat: float, lon: float) -> list[dict[str, Any]]:
         parts = await asyncio.gather(*(self._fetch(u, as_json=True) for u in warnings_at_urls(lat, lon)))
@@ -449,6 +471,7 @@ class WeatherCenter:
             "weather": self.weather,
             "hourly": self.hourly,
             "daily": self.daily,
+            "air": self.air,
             "rain": self.rain,
             "series": self.series,
             "warnings": self.warnings,

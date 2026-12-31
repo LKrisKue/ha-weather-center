@@ -19,6 +19,7 @@ FORECAST_KEYS = {
     "condition": "condition",
     "native_temperature": "temperature",
     "native_templow": "templow",
+    "native_apparent_temperature": "apparent_temperature",
     "native_dew_point": "dew_point",
     "native_precipitation": "precipitation",
     "precipitation_probability": "precipitation_probability",

@@ -420,7 +420,7 @@ def test_place_abroad_and_failures():
         await c.async_refresh(force=True)
         n = len(session.calls)
         d = await c.async_place("48.7823,9.177")  # Open-Meteo nicht erreichbar
-        assert len(session.calls) == n + 1 and "weather" in d["errors"] and d["rain"] == {} and d["warnings"] == []
+        assert len(session.calls) == n + 2 and "weather" in d["errors"] and d["rain"] == {} and d["warnings"] == []
         CLOCK["now"] += timedelta(seconds=61)
         session.add("api.open-meteo.com", METEO)
         assert (await c.async_place("48.7823,9.177"))["weather"]["temperature"] == 7.1
@@ -443,5 +443,48 @@ def test_home_can_use_open_meteo():
         session.add("api.open-meteo.com", "weg", status=500)
         await c.async_refresh(force=True)
         assert "weather" in c.errors and c.weather["temperature"] == 7.1 and c.hourly  # alte Werte bleiben
+
+    run(go())
+
+
+def air_payload(pollen=True):
+    times = [f"2026-12-31T{h:02d}:00" for h in range(24)] + [f"2027-01-01T{h:02d}:00" for h in range(24)]
+    return {"utc_offset_seconds": 3600, "hourly": {
+        "time": times, "european_aqi": [10] * 13 + [35] + [30] * 34, "pm2_5": [8.4] * 48, "ozone": [None] * 48,
+        "birch_pollen": ([80] * 24 + [5] * 24) if pollen else [None] * 48,
+        "grass_pollen": [0] * 48 if pollen else [None] * 48}}
+
+
+def test_air_and_pollen():
+    hass, entry, session, c = make({"places": [STUTTGART]})
+    session.add("air-quality-api", air_payload())
+    session.add("//api.open-meteo.com", METEO)
+
+    async def go():
+        await c.async_refresh(force=True)
+        assert c.air["now"] == {"aqi": 35, "pm2_5": 8.4}  # 12 Uhr UTC = 13 Uhr vor Ort
+        assert [d["aqi"] for d in c.air["days"]] == [35, 30]
+        assert c.air["pollen"] == [{"name": "Birke", "levels": [3, 1]}, {"name": "Gräser", "levels": [0, 0]}]
+        assert (await c.async_place("48.7823,9.177"))["air"]["now"]["aqi"] == 35
+        session.add("air-quality-api", air_payload(pollen=False))
+        await c.async_refresh(force=True)
+        assert c.air["pollen"] is None and c.air["now"]
+        session.add("air-quality-api", "weg", status=500)
+        await c.async_refresh(force=True)
+        assert "air" in c.errors and c.air["now"]
+
+    run(go())
+
+
+def test_snow_and_felt_temperature():
+    hass, entry, session, c = make({"weather_entity": "open_meteo"})
+    data = {**METEO, "hourly": {**METEO["hourly"], "snow_depth": [0, 0.07, 0.08, 0], "snowfall": [0, 1.4, 0, 0], "apparent_temperature": [1, 2, 3, 4]},
+            "daily": {**METEO["daily"], "snowfall_sum": [3.5, 0], "apparent_temperature_max": [5, 4], "apparent_temperature_min": [-2, -3]}}
+    session.add("//api.open-meteo.com", data)
+
+    async def go():
+        await c.async_refresh(force=True)
+        assert c.weather["snow_depth"] == 7 and c.hourly[0]["snowfall"] == 1.4 and c.hourly[0]["apparent_temperature"] == 2
+        assert c.daily[0]["snowfall"] == 3.5 and c.daily[0]["apparent_templow"] == -2
 
     run(go())

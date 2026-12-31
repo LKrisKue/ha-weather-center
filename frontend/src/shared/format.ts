@@ -238,3 +238,26 @@ export function formatSpan(sec: number | null | undefined): string {
 export function dayName(iso: string, now: Date = new Date()): string {
   return formatDay(iso, now) === "Heute" ? "Heute" : dayParts(iso).name;
 }
+
+export const AQI_BANDS: [number, string, string][] = [
+  [20, "gut", "#2e9e6b"],
+  [40, "ordentlich", "#7fb13c"],
+  [60, "mäßig", "#d9a514"],
+  [80, "schlecht", "#dd6b32"],
+  [100, "sehr schlecht", "#c4373f"],
+  [Infinity, "extrem schlecht", "#7d3c98"],
+];
+
+/** Europäischer Luftqualitätsindex: Bezeichnung und Farbe. */
+export function aqiBand(aqi: number): { label: string; color: string } {
+  const [, label, color] = AQI_BANDS.find(([limit]) => aqi <= limit)!;
+  return { label, color };
+}
+
+export const POLLEN_LABEL = ["keine", "schwach", "mäßig", "stark", "sehr stark"];
+
+/** Neuschnee in cm, ab einem halben Zentimeter gerundet; darunter „<0,5“. Leer ohne Schnee. */
+export function formatSnow(cm: number | null | undefined): string {
+  if (!cm || cm < 0.1) return "";
+  return cm < 0.5 ? "<0,5" : cm < 10 ? cm.toFixed(1).replace(".", ",") : String(Math.round(cm));
+}
