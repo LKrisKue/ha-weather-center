@@ -64,7 +64,7 @@ export function rainHeadline(r: { raining?: boolean; minutes_to_rain?: number | 
       : "Es regnet, vorerst kein Ende in Sicht";
   }
   if (r.minutes_to_rain !== null && r.minutes_to_rain !== undefined) return `Regen ${formatMinutes(r.minutes_to_rain)}`;
-  return r.has_forecast ? `Kein Regen in den nächsten ${horizon >= 120 ? 2 : 1} Std.` : "Trocken (keine Vorschau verfügbar)";
+  return r.has_forecast ? (horizon >= 120 ? "Kein Regen in den nächsten 2 Stunden" : "Kein Regen in der nächsten Stunde") : "Trocken (keine Vorschau verfügbar)";
 }
 
 export const LEVEL_NAME: Record<number, string> = {

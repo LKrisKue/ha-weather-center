@@ -122,6 +122,11 @@ export const sceneStyles = css`
     border-radius: 15px 15px 0 0;
     overflow: hidden;
   }
+  @media (min-width: 700px) {
+    .banner-scene {
+      height: 260px;
+    }
+  }
   .scene {
     width: 100%;
     height: 100%;

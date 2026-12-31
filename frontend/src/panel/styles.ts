@@ -4,7 +4,7 @@ export const panelStyles = css`
   .stack {
     display: flex;
     flex-direction: column;
-    gap: 20px;
+    gap: 16px;
   }
   .label {
     font-size: 14px;

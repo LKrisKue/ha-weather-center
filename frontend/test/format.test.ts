@@ -44,8 +44,8 @@ test("Regen-Satz", () => {
   assert.equal(rainHeadline({ mmh: 1, raining: true, minutes_to_dry: 20 }, 60), "Es regnet, in 20 Min. wird es trocken");
   assert.equal(rainHeadline({ mmh: 1, raining: true }, 60), "Es regnet, vorerst kein Ende in Sicht");
   assert.equal(rainHeadline({ mmh: 0, minutes_to_rain: 30 }, 60), "Regen in 30 Min.");
-  assert.equal(rainHeadline({ mmh: 0, has_forecast: true }, 60), "Kein Regen in den nächsten 1 Std.");
-  assert.equal(rainHeadline({ mmh: 0, has_forecast: true }, 120), "Kein Regen in den nächsten 2 Std.");
+  assert.equal(rainHeadline({ mmh: 0, has_forecast: true }, 60), "Kein Regen in der nächsten Stunde");
+  assert.equal(rainHeadline({ mmh: 0, has_forecast: true }, 120), "Kein Regen in den nächsten 2 Stunden");
   assert.equal(rainHeadline({ mmh: 0 }, 60), "Trocken (keine Vorschau verfügbar)");
 });
 

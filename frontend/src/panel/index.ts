@@ -195,25 +195,26 @@ export class WeatherCenterPanel extends LitElement {
   protected render(): TemplateResult {
     const d = this.data;
     return html`
-      <div class="page">
-        <header>
-          ${this.narrow || this.hass?.dockedSidebar === "always_hidden"
-            ? html`<button class="menu" aria-label="Menü öffnen" @click=${() => this.toggleMenu()}><ha-icon icon="mdi:menu"></ha-icon></button>`
-            : nothing}
-          <div class="titles">
-            <h1>Wetter</h1>
-            <span class="sub">Vorhersage, Regenradar und Warnungen. Radar und Warnungen: Deutscher Wetterdienst.</span>
-          </div>
-          <nav class="tabs" role="tablist">
-            ${this.tabButton("overview", "Übersicht")}${this.tabButton("radar", "Radar")}${this.tabButton(
-              "forecast",
-              "Vorhersage",
-            )}${this.tabButton("settings", "Einstellungen")}
-          </nav>
-        </header>
+      <div class="topbar">
+        ${this.narrow || this.hass?.dockedSidebar === "always_hidden"
+          ? html`<button class="icon-btn menu" aria-label="Menü öffnen" @click=${() => this.toggleMenu()}><ha-icon icon="mdi:menu"></ha-icon></button>`
+          : nothing}
+        <h1>Wetter</h1>
+        ${this.narrow ? nothing : html`<nav class="tabs" aria-label="Bereiche">${this.navButtons()}</nav>`}
+        <button
+          class="icon-btn"
+          aria-label="Einstellungen"
+          aria-current=${this.tab === "settings" ? "page" : "false"}
+          @click=${() => this.go("settings")}
+        >
+          <ha-icon icon="mdi:cog"></ha-icon>
+        </button>
+      </div>
+      <main class="page ${this.tab === "radar" ? "wide" : ""}">
         ${this.error ? html`<div class="banner wait" role="alert">${this.error}</div>` : nothing}
         ${d ? this.body(d) : html`<div class="sub">Lädt …</div>`}
-      </div>
+      </main>
+      ${this.narrow ? html`<nav class="tabbar" aria-label="Bereiche">${this.navButtons()}</nav>` : nothing}
       ${this.toast ? html`<div class="toast" role="status">${this.toast}</div>` : nothing}
     `;
   }
@@ -233,12 +234,26 @@ export class WeatherCenterPanel extends LitElement {
 
   private sourceTabs(): TemplateResult {
     const b = (id: Source, label: string) =>
-      html`<button role="tab" aria-selected=${this.source === id} @click=${() => this.pickSource(id)}>${label}</button>`;
-    return html`<nav class="tabs" role="tablist" aria-label="Radarquelle">${b("dwd", "DWD")}${b("windy", "Windy")}</nav>`;
+      html`<button aria-current=${this.source === id ? "page" : "false"} @click=${() => this.pickSource(id)}>${label}</button>`;
+    return html`<nav class="tabs" aria-label="Radarquelle">${b("dwd", "DWD")}${b("windy", "Windy")}</nav>`;
   }
 
-  private tabButton(id: Tab, label: string): TemplateResult {
-    return html`<button role="tab" aria-selected=${this.tab === id} @click=${() => (this.tab = id)}>${label}</button>`;
+  private navButtons(): TemplateResult[] {
+    const items: [Tab, string, string][] = [
+      ["overview", "Übersicht", "mdi:weather-partly-cloudy"],
+      ["radar", "Radar", "mdi:radar"],
+      ["forecast", "Vorhersage", "mdi:calendar-week"],
+    ];
+    return items.map(
+      ([id, label, icon]) => html`<button aria-current=${this.tab === id ? "page" : "false"} @click=${() => this.go(id)}>
+        <span class="nav-icon"><ha-icon icon=${icon}></ha-icon></span><span>${label}</span>
+      </button>`,
+    );
+  }
+
+  private go(tab: Tab): void {
+    this.tab = tab;
+    window.scrollTo(0, 0);
   }
 
   private body(d: Snapshot): TemplateResult {
@@ -262,7 +277,7 @@ export class WeatherCenterPanel extends LitElement {
       return html`<section class="card">
         <h2>Aktuell</h2>
         <div class="empty">${d.errors["weather"] ?? "Keine Wetterentität gewählt."}</div>
-        <div><button class="btn primary" @click=${() => (this.tab = "settings")}>Wetterentität wählen</button></div>
+        <div><button class="btn primary" @click=${() => this.go("settings")}>Wetterentität wählen</button></div>
       </section>`;
     }
     const unit = (w["temperature_unit"] as string | undefined) ?? "°C";
@@ -290,7 +305,7 @@ export class WeatherCenterPanel extends LitElement {
     const s = d.settings;
     const pts = d.series;
     return html`<section class="card">
-      <h2>Regen in den nächsten Stunden</h2>
+      <h2>Regen am Standort</h2>
       <div class="headline">${rainHeadline(d.rain, s.rain_horizon)}</div>
       ${d.rain.mmh !== null && d.rain.mmh !== undefined
         ? html`<span class="small"
@@ -299,7 +314,7 @@ export class WeatherCenterPanel extends LitElement {
               : ""}</span
           >`
         : nothing}
-      ${pts.length > 1
+      ${pts.length > 1 && pts.some((p) => p.mmh > 0)
         ? html`<div class="bars" role="img" aria-label="Regenstärke im Zeitverlauf">
               ${pts.map(
                 (p) => html`<div class="col ${p.mmh >= s.rain_threshold ? "" : "dry"} ${Date.parse(p.time) > Date.now() ? "fc" : ""}">
@@ -320,7 +335,7 @@ export class WeatherCenterPanel extends LitElement {
       <h2>Warnungen</h2>
       ${!d.settings.warncell_id
         ? html`<div class="empty">Noch keine Warnzelle gewählt.</div>
-            <div><button class="btn primary" @click=${() => (this.tab = "settings")}>Ort für Warnungen wählen</button></div>`
+            <div><button class="btn primary" @click=${() => this.go("settings")}>Ort für Warnungen wählen</button></div>`
         : ws.length
           ? ws.map(
               (w) => html`<div class="warn ${levelTone(w.level)}">

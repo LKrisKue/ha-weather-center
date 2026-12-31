@@ -8,7 +8,7 @@ export const baseStyles = css`
     box-sizing: border-box;
     background: var(--primary-background-color, #f3f4f1);
     color: var(--primary-text-color, #1d2327);
-    font-family: var(--paper-font-body1_-_font-family, system-ui, sans-serif);
+    font-family: var(--ha-font-family-body, Roboto, "Noto Sans", system-ui, sans-serif);
     --wc-accent: var(--primary-color, #1f6f8b);
     --wc-card: var(--card-background-color, #fff);
     --wc-line: var(--divider-color, #e0e4dc);
@@ -23,42 +23,102 @@ export const baseStyles = css`
   * {
     box-sizing: border-box;
   }
-  .page {
-    max-width: 1280px;
-    margin: 0 auto;
-    padding: 20px 24px 48px;
-    padding-top: calc(20px + var(--safe-area-inset-top, env(safe-area-inset-top, 0px)));
+  /* Kopfleiste und Leiste unten wie bei Familienplaner, Budget und Heizung.
+     Den Platz für Statusleiste und Notch hält Home Assistant selbst frei. */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 2;
     display: flex;
-    flex-direction: column;
-    gap: 20px;
-  }
-  header {
-    display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: 16px;
+    gap: 12px 24px;
+    min-height: 56px;
+    padding: 8px 24px;
+    background: var(--app-header-background-color, var(--wc-card));
+    color: var(--app-header-text-color, var(--primary-text-color, #1d2327));
+    border-bottom: 1px solid var(--wc-line);
   }
-  button.menu {
+  .topbar h1 {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+  .icon-btn {
+    display: grid;
+    place-items: center;
     flex: none;
     width: 44px;
     height: 44px;
-    margin-left: -10px;
-    display: grid;
-    place-items: center;
     border: 0;
     border-radius: 50%;
     background: none;
   }
-  header .titles {
+  .icon-btn.menu {
+    margin: 0 -12px;
+  }
+  .icon-btn:last-child {
+    margin-right: -10px;
+  }
+  .icon-btn[aria-current="page"] {
+    background: var(--secondary-background-color, #e9ebef);
+    color: var(--wc-accent);
+  }
+  .page {
+    width: 100%;
+    max-width: 792px;
+    min-height: calc(100vh - 125px);
+    margin: 0 auto;
+    padding: 16px 16px 48px;
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    flex: 1 1 200px;
+    gap: 16px;
   }
-  h1 {
-    margin: 0;
-    font-size: 26px;
-    font-weight: 650;
+  .page.wide {
+    max-width: 1280px;
+  }
+  .tabbar {
+    position: sticky;
+    bottom: 0;
+    z-index: 3;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    min-height: 68px;
+    padding: 4px 8px env(safe-area-inset-bottom);
+    border-top: 1px solid var(--wc-line);
+    background: var(--app-header-background-color, var(--wc-card));
+  }
+  .tabbar button {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    border: 0;
+    background: none;
+    color: var(--wc-muted);
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .tabbar .nav-icon {
+    display: grid;
+    place-items: center;
+    width: 56px;
+    height: 32px;
+    border-radius: 999px;
+  }
+  .tabbar button[aria-current="page"] {
+    color: var(--primary-text-color, #1d2327);
+    font-weight: 600;
+  }
+  .tabbar button[aria-current="page"] .nav-icon {
+    background: color-mix(in srgb, var(--wc-accent) 14%, transparent);
+    color: var(--wc-accent);
+  }
+  .tabs .nav-icon {
+    display: none;
   }
   h2 {
     margin: 0;
@@ -104,7 +164,7 @@ export const baseStyles = css`
     background: transparent;
     color: var(--wc-muted);
   }
-  nav.tabs button[aria-selected="true"] {
+  nav.tabs button[aria-current="page"] {
     background: var(--wc-card);
     color: var(--primary-text-color, #1d2327);
   }
@@ -249,7 +309,7 @@ export const baseStyles = css`
   .toast {
     position: fixed;
     left: 50%;
-    bottom: 24px;
+    bottom: calc(env(safe-area-inset-bottom) + 84px);
     transform: translateX(-50%);
     background: #1d2327;
     color: #fff;
