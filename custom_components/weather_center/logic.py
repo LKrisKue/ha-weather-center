@@ -121,9 +121,15 @@ def parse_capabilities(xml_text: str) -> list[dict[str, Any]]:
 
 
 def radar_candidates(layers: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Ebenen, die nach Niederschlagsradar aussehen – für die Auswahl in den Einstellungen."""
-    pat = re.compile(r"radar|radolan|niederschlag|\brv\b|\bwn\b|\bsf\b|\brw\b", re.I)
-    return [l for l in layers if pat.search(l["name"]) or pat.search(l["title"])]
+    """Nur Ebenen, die laufend Regenmengen liefern – der Dienst hat Dutzende weitere (Modelle, Tages- und Monatssummen)."""
+    pat = re.compile(r"^(Niederschlagsradar|Radar_rv.*|RADOLAN-R[YW])$", re.I)
+    return [l for l in layers if l.get("time") and pat.match(bare_name(l["name"]))]
+
+
+def per_hour(layer: str) -> float:
+    """Faktor auf mm/h. RV (auch hinter „Niederschlagsradar“) und RY nennen die Menge aus fünf Minuten,
+    obwohl die Beschreibung der Ebene mm/h sagt; RW ist schon eine Stundensumme."""
+    return 1.0 if bare_name(layer).upper().endswith("RW") else 12.0
 
 
 def bare_name(name: str) -> str:
@@ -264,48 +270,6 @@ def rain_summary(
 
 
 # ---------------------------------------------------------------- Warnungen
-
-def warnings_url(warncell_id: str) -> str:
-    cell = re.sub(r"[^0-9]", "", warncell_id or "")
-    q = {
-        "service": "WFS",
-        "version": "2.0.0",
-        "request": "GetFeature",
-        "typeName": WARN_TYPE,
-        "outputFormat": "application/json",
-        "CQL_FILTER": f"WARNCELLID LIKE '{cell}'",
-    }
-    return f"{OWS_URL}?{urlencode(q)}"
-
-
-def warncell_search_url(query: str) -> str:
-    safe = re.sub(r"[^0-9A-Za-zÄÖÜäöüß .-]", "", query or "").strip()
-    q = {
-        "service": "WFS",
-        "version": "2.0.0",
-        "request": "GetFeature",
-        "typeName": WARN_TYPE,
-        "outputFormat": "application/json",
-        "count": 20,
-        "propertyName": "WARNCELLID,NAME",
-        "CQL_FILTER": f"strToLowerCase(NAME) LIKE '%{safe.lower()}%'",
-    }
-    return f"{OWS_URL}?{urlencode(q)}"
-
-
-def parse_warncells(payload: Any) -> list[dict[str, str]]:
-    out: dict[str, str] = {}
-    try:
-        feats = payload.get("features") or []
-    except AttributeError:
-        return []
-    for f in feats:
-        p = f.get("properties") or {}
-        cid, name = p.get("WARNCELLID"), p.get("NAME")
-        if cid and name:
-            out[str(cid)] = str(name)
-    return [{"id": k, "name": v} for k, v in sorted(out.items(), key=lambda kv: kv[1])]
-
 
 def parse_warnings(payload: Any, now: datetime) -> list[dict[str, Any]]:
     """Aktive und bevorstehende Warnungen, schwerste zuerst."""
@@ -522,7 +486,6 @@ def settings_from_options(options: dict[str, Any], default_lat: float, default_l
         "rain_horizon": int(num("rain_horizon", DEFAULT_RAIN_HORIZON, 10, 120)),
         "rain_threshold": num("rain_threshold", DEFAULT_RAIN_THRESHOLD, 0.01, 5),
         "value_scale": num("value_scale", DEFAULT_VALUE_SCALE, 0.001, 1000),
-        "warncell_id": re.sub(r"[^0-9]", "", str(options.get("warncell_id") or "")),
         "warn_min_level": int(num("warn_min_level", DEFAULT_WARN_MIN_LEVEL, 1, 4)),
         "notify": bool(options.get("notify", DEFAULT_NOTIFY)),
         "notify_warnings": bool(options.get("notify_warnings", DEFAULT_NOTIFY_WARN)),

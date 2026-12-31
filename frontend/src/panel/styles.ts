@@ -200,6 +200,17 @@ export const panelStyles = css`
     opacity: 0.45;
     transition: opacity 0.2s 0.15s;
   }
+  .adv summary {
+    cursor: pointer;
+    min-height: 44px;
+    line-height: 44px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--wc-muted);
+  }
+  .adv .grid2 {
+    margin-top: 12px;
+  }
   .place-row {
     display: flex;
     align-items: center;

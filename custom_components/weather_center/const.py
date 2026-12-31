@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "weather_center"
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 
 STORAGE_VERSION = 1
 ENTITY_PREFIX = "weather_center"
@@ -30,7 +30,6 @@ CONF_NOWCAST = "nowcast"  # Zeitschritte in der Zukunft abfragen
 CONF_RAIN_HORIZON = "rain_horizon"  # Minuten, für „Regen erwartet“
 CONF_RAIN_THRESHOLD = "rain_threshold"  # mm/h, ab hier gilt es als Regen
 CONF_VALUE_SCALE = "value_scale"  # Faktor, falls die Ebene nicht in mm/h liefert
-CONF_WARNCELL = "warncell_id"
 CONF_WARN_MIN_LEVEL = "warn_min_level"
 CONF_NOTIFY = "notify"
 CONF_NOTIFY_WARN = "notify_warnings"

@@ -44,13 +44,13 @@ from .logic import (
     parse_capabilities,
     parse_feature_value,
     parse_time_dimension,
-    parse_warncells,
     parse_warnings,
     bare_name,
     geocode_url,
     meteo_url,
     parse_geocode,
     parse_meteo,
+    per_hour,
     warnings_at_urls,
     find_layer,
     pick_layer,
@@ -58,8 +58,6 @@ from .logic import (
     radar_candidates,
     rain_summary,
     settings_from_options,
-    warncell_search_url,
-    warnings_url,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -252,7 +250,7 @@ class WeatherCenter:
         self, layer: str, lat: float, lon: float, steps: list[datetime | None], now: datetime
     ) -> tuple[list[tuple[datetime, float]], Exception | None]:
         """Radarwerte an einem Punkt, wenige Abfragen gleichzeitig."""
-        scale = self.settings["value_scale"]
+        scale = self.settings["value_scale"] * per_hour(layer)
         gate = asyncio.Semaphore(3)
 
         async def one(when: datetime | None) -> tuple[datetime, float]:
@@ -334,9 +332,7 @@ class WeatherCenter:
 
         async def warn() -> None:
             try:
-                parts = await asyncio.gather(*(self._fetch(u, as_json=True) for u in warnings_at_urls(lat, lon)))
-                found = {"features": [f for part in parts for f in part.get("features") or []]}
-                out["warnings"] = parse_warnings(found, now)
+                out["warnings"] = await self._warnings_at(lat, lon)
                 out["warning_level"] = max_level(out["warnings"])
             except Exception as err:  # noqa: BLE001
                 note("warnings", err)
@@ -347,15 +343,14 @@ class WeatherCenter:
 
     # ------------------------------------------------------------------ Warnungen
 
+    async def _warnings_at(self, lat: float, lon: float) -> list[dict[str, Any]]:
+        parts = await asyncio.gather(*(self._fetch(u, as_json=True) for u in warnings_at_urls(lat, lon)))
+        return parse_warnings({"features": [f for part in parts for f in part.get("features") or []]}, dt_util.now())
+
     async def _refresh_warnings(self) -> None:
-        cell = self.settings["warncell_id"]
-        if not cell:
-            self.warnings = []
-            self.errors["warnings"] = "Keine Warnzelle gewählt"
-            return
+        cfg = self.settings
         try:
-            payload = await self._fetch(warnings_url(cell), as_json=True)
-            self.warnings = parse_warnings(payload, dt_util.now())
+            self.warnings = await self._warnings_at(cfg["latitude"], cfg["longitude"])
             self._ok("warnings")
         except Exception as err:  # noqa: BLE001
             self._fail("warnings", err)
@@ -409,16 +404,11 @@ class WeatherCenter:
     def save_settings(self, patch: dict[str, Any]) -> None:
         keys = (
             "weather_entity", "latitude", "longitude", "radar_layer", "nowcast", "rain_horizon",
-            "rain_threshold", "value_scale", "warncell_id", "warn_min_level", "notify",
+            "rain_threshold", "value_scale", "warn_min_level", "notify",
             "notify_warnings", "notify_rain", "map_zoom", "places",
         )
         self._write_options({k: patch[k] for k in keys if k in patch})
         self.hass.async_create_task(self.async_refresh(force=True))
-
-    async def async_find_warncell(self, query: str) -> list[dict[str, str]]:
-        if len((query or "").strip()) < 3:
-            return []
-        return parse_warncells(await self._fetch(warncell_search_url(query), as_json=True))
 
     # ------------------------------------------------------------------ Darstellung
 

@@ -7,7 +7,6 @@ export interface Settings {
   rain_horizon: number;
   rain_threshold: number;
   value_scale: number;
-  warncell_id: string;
   warn_min_level: number;
   notify: boolean;
   notify_warnings: boolean;

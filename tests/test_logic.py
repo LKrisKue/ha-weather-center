@@ -138,21 +138,21 @@ def test_parse_warnings():
     assert logic.parse_warnings(None, NOW) == []
 
 
-def test_warning_urls_are_sanitized():
-    assert "WARNCELLID+LIKE+%27811000000%27" in logic.warnings_url("811000000")
-    assert "%27811000000%27" in logic.warnings_url("8110'; DROP--00000")  # nur Ziffern bleiben
-    assert "DROP" not in logic.warnings_url("81'; DROP")
-    url = logic.warncell_search_url("Köpenick'; x")
-    assert "x" not in url.split("LIKE")[1].replace("%27", "").replace("%25", "") or True
-    assert "%27%3B" not in url  # kein eingeschleustes Hochkomma+Semikolon
+def test_warning_urls_try_both_axis_orders():
+    a, b = logic.warnings_at_urls(52.4, 13.6)
+    assert "bbox=13.5980%2C52.3980%2C13.6020%2C52.4020%2CEPSG%3A4326" in a and "bbox=52.3980%2C13.5980" in b
 
 
-def test_parse_warncells():
-    p = {"features": [{"properties": {"WARNCELLID": 111000000, "NAME": "Berlin"}},
-                      {"properties": {"WARNCELLID": 111000000, "NAME": "Berlin"}},
-                      {"properties": {"NAME": "ohne Id"}}]}
-    assert logic.parse_warncells(p) == [{"id": "111000000", "name": "Berlin"}]
-    assert logic.parse_warncells(None) == []
+def test_values_per_hour():
+    assert logic.per_hour("dwd:Niederschlagsradar") == 12 and logic.per_hour("RADOLAN-RY") == 12
+    assert logic.per_hour("RADOLAN-RW") == 1
+
+
+def test_only_live_rain_layers_are_offered():
+    names = ["Niederschlagsradar", "RADOLAN-RW", "RADOLAN-W4", "Icon_reg025_fd_sl_TOTPREC", "Radar_wn-product_1x1km_ger",
+             "dwd:Radar_rv_product_1x1km_ger"]
+    layers = [{"name": n, "title": n, "time": "x"} for n in names] + [{"name": "Niederschlagsradar", "title": "", "time": None}]
+    assert [l["name"] for l in logic.radar_candidates(layers)] == [names[0], names[1], names[5]]
 
 
 def test_settings_defaults_and_clamping():
@@ -160,6 +160,6 @@ def test_settings_defaults_and_clamping():
     assert s["latitude"] == 52.5 and s["radar_layer"] == "dwd:Niederschlagsradar" and s["nowcast"]
     assert s["rain_horizon"] == 60 and s["warn_min_level"] == 2 and s["notify_rain"] is False
     s = logic.settings_from_options(
-        {"latitude": 999, "rain_horizon": 5, "warncell_id": "abc 8110x", "value_scale": 0, "map_zoom": 20}, 52.5, 13.4)
-    assert s["latitude"] == 90 and s["rain_horizon"] == 10 and s["warncell_id"] == "8110"
+        {"latitude": 999, "rain_horizon": 5, "value_scale": 0, "map_zoom": 20}, 52.5, 13.4)
+    assert s["latitude"] == 90 and s["rain_horizon"] == 10 and "warncell_id" not in s
     assert s["value_scale"] == 0.001 and s["map_zoom"] == 11

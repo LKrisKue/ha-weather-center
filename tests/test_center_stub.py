@@ -61,7 +61,7 @@ def value_for(url):
     if m:
         d = datetime.fromisoformat(unquote(m.group(1)).replace("Z", "+00:00"))
         minute = int((d - datetime(2026, 12, 31, 12, 0, tzinfo=UTC)).total_seconds() // 60)
-    v = 0.0 if minute < 20 else 1.5
+    v = 0.0 if minute < 20 else 0.125  # mm in fünf Minuten = 1,5 mm/h
     return {"features": [{"properties": {"GRAY_INDEX": v}}]}
 
 
@@ -116,7 +116,7 @@ def make(options=None):
     CLOCK["session"] = session
     CLOCK["now"] = datetime(2026, 12, 31, 12, 0, tzinfo=UTC)
     hass = Hass()
-    entry = SimpleNamespace(options={"weather_entity": "weather.berlin", "warncell_id": "811000000", **(options or {})},
+    entry = SimpleNamespace(options={"weather_entity": "weather.berlin", **(options or {})},
                             entry_id="e1")
     return hass, entry, session, WeatherCenter(hass, entry)
 
@@ -199,7 +199,7 @@ def test_radar_scale_and_unknown_times():
 
     async def go():
         await c.async_refresh(force=True)
-        assert c.rain["mmh"] == 2.0  # 4 × 0,5, einmal ohne TIME gefragt
+        assert c.rain["mmh"] == 24.0  # 4 × 12 × 0,5, einmal ohne TIME gefragt
         assert len([u for u in session.calls if "GetFeatureInfo" in u]) == 1
         assert "time=" not in [u for u in session.calls if "GetFeatureInfo" in u][0]
 
@@ -248,16 +248,16 @@ def test_warnings_notify_once_and_only_from_min_level():
     run(go())
 
 
-def test_no_warncell_and_notify_off():
-    hass, entry, session, c = make({"warncell_id": ""})
+def test_warnings_need_no_id_and_notify_off():
+    hass, entry, session, c = make()
 
     async def go():
         await c.async_refresh(force=True)
-        assert "Warnzelle" in c.errors["warnings"] and c.warnings == []
-        entry.options = {"weather_entity": "weather.berlin", "warncell_id": "811000000", "notify": False}
-        session.add("request=GetFeature&", WARN)
+        assert "warnings" not in c.errors and c.warnings == []
+        entry.options = {"weather_entity": "weather.berlin", "notify": False}
+        session.add("bbox=13.59", WARN)
         await c.async_refresh(force=True)
-        assert c.warnings and not hass.services.calls
+        assert len(c.warnings) == 2 and not hass.services.calls
 
     run(go())
 
@@ -291,21 +291,10 @@ def test_save_settings_filters_keys_and_refreshes():
     hass, entry, session, c = make()
 
     async def go():
-        c.save_settings({"rain_horizon": 90, "evil": 1, "warncell_id": "811000000"})
+        c.save_settings({"rain_horizon": 90, "evil": 1})
         assert entry.options["rain_horizon"] == 90 and "evil" not in entry.options
         await hass.settle()
         assert c.rain  # frisch geladen
-
-    run(go())
-
-
-def test_find_warncell_and_short_query():
-    hass, entry, session, c = make()
-    session.add("propertyName=WARNCELLID", {"features": [{"properties": {"WARNCELLID": 811000000, "NAME": "Berlin-Köpenick"}}]})
-
-    async def go():
-        assert await c.async_find_warncell("ab") == []
-        assert await c.async_find_warncell("Köpenick") == [{"id": "811000000", "name": "Berlin-Köpenick"}]
 
     run(go())
 
@@ -360,11 +349,11 @@ def test_times_fall_back_to_full_list():
 
 def test_unknown_layer_is_replaced():
     hass, entry, session, c = make()
-    session.add("GetCapabilities", CAPS.replace("dwd:Niederschlagsradar", "Radar_rv_product"))
+    session.add("GetCapabilities", CAPS.replace("dwd:Niederschlagsradar", "Radar_rv_product_1x1km_ger"))
 
     async def go():
         await c.async_refresh(force=True)
-        assert c.radar_layer == "Radar_rv_product" and c.radar_times
+        assert c.radar_layer == "Radar_rv_product_1x1km_ger" and c.radar_times
 
     run(go())
 

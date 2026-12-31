@@ -41,6 +41,14 @@ type Source = "dwd" | "windy";
 const SOURCE_KEY = "weather_center_radar_source";
 const PLACE_KEY = "weather_center_place";
 
+const bare = (layer: string) => layer.split(":").pop()!;
+const LAYER_LABEL: Record<string, string> = {
+  Niederschlagsradar: "Niederschlagsradar (empfohlen)",
+  Radar_rv_product_1x1km_ger: "RV: Messung und Vorhersage",
+  "RADOLAN-RY": "RY: nur Messung, alle 5 Minuten",
+  "RADOLAN-RW": "RW: nur Messung, Stundensumme",
+};
+
 function recall(key: string): string {
   try {
     return localStorage.getItem(key) ?? "";
@@ -71,8 +79,6 @@ export class WeatherCenterPanel extends LitElement {
   @state() private frameIndex = 0;
   @state() private playing = false;
   @state() private opacity = 70;
-  @state() private cells: { id: string; name: string }[] | null = null;
-  @state() private cellQuery = "";
   @state() private busy = false;
   @state() private hourMode: HourMode = "weather";
   @state() private source: Source = recall(SOURCE_KEY) === "windy" ? "windy" : "dwd";
@@ -326,7 +332,7 @@ export class WeatherCenterPanel extends LitElement {
     return html`<div class="stack ${this.loadingPlace ? "loading" : ""}">
       ${this.currentCard(d)} ${d.warnings.length ? this.warningsCard(d) : nothing} ${this.hoursCard(d)} ${this.daysCard(d)}
       ${d.series.some((p) => p.mmh > 0) || d.errors["radar"] ? this.rainCard(d) : nothing}
-      ${d.warnings.length || (d.place && (!this.inGermany(d) || d.errors["warnings"])) ? nothing : this.warningsCard(d)} ${this.errorsCard(d)}
+      ${d.warnings.length || !this.inGermany(d) || d.errors["warnings"] ? nothing : this.warningsCard(d)} ${this.errorsCard(d)}
       ${d.place
         ? html`<span class="small"
             >Vorhersage: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (CC BY 4.0).
@@ -402,10 +408,7 @@ export class WeatherCenterPanel extends LitElement {
     const ws = sortWarnings(d.warnings);
     return html`<section class="card">
       <h2>Warnungen</h2>
-      ${!d.place && !d.settings.warncell_id
-        ? html`<div class="empty">Noch keine Warnzelle gewählt.</div>
-            <div><button class="btn primary" @click=${() => this.go("settings")}>Ort für Warnungen wählen</button></div>`
-        : ws.length
+      ${ws.length
           ? ws.map(
               (w) => html`<div class="warn ${levelTone(w.level)}">
                 <span class="head">${w.headline || w.event}</span>
@@ -428,7 +431,7 @@ export class WeatherCenterPanel extends LitElement {
   }
 
   private errorsCard(d: Snapshot): TemplateResult | typeof nothing {
-    const keys = Object.keys(d.errors).filter((k) => !(k === "warnings" && !d.place && !d.settings.warncell_id) && !(k === "weather" && !d.weather.condition));
+    const keys = Object.keys(d.errors).filter((k) => !(k === "weather" && !d.weather.condition));
     if (!keys.length) return nothing;
     return html`<div class="errors" role="status">
       ${keys.map((k) => html`<span>Hinweis (${k}): ${d.errors[k]}</span>`)}
@@ -639,7 +642,7 @@ export class WeatherCenterPanel extends LitElement {
   private settingsView(d: Snapshot): TemplateResult {
     const s = d.settings;
     const entities = Object.keys(this.hass?.states ?? {}).filter((k) => k.startsWith("weather.")).sort();
-    const layerKnown = d.layers.some((l) => l.name === s.radar_layer);
+    const layerKnown = d.layers.some((l) => bare(l.name) === bare(s.radar_layer));
     return html`<div class="stack">
       ${this.placesCard(s)}
       <section class="card">
@@ -661,48 +664,29 @@ export class WeatherCenterPanel extends LitElement {
       <section class="card">
         <h2>Regenradar</h2>
         <div class="grid2">
-          <label class="field"
-            >Radar-Ebene
-            <select @change=${(e: Event) => void this.save({ radar_layer: (e.target as HTMLSelectElement).value })}>
-              ${layerKnown ? nothing : html`<option value=${s.radar_layer} selected>${s.radar_layer}</option>`}
-              ${d.layers.map((l) => html`<option value=${l.name} ?selected=${l.name === s.radar_layer}>${l.title} (${l.name})</option>`)}
-            </select></label
-          >
           ${this.numField("Regen ab (mm/h)", s.rain_threshold, 0.01, 5, (v) => void this.save({ rain_threshold: v }))}
           ${this.numField("„Regen erwartet“ innerhalb (Min.)", s.rain_horizon, 10, 120, (v) => void this.save({ rain_horizon: Math.round(v) }))}
-          ${this.numField("Faktor auf die Werte (nur falls nicht mm/h)", s.value_scale, 0.001, 1000, (v) => void this.save({ value_scale: v }))}
         </div>
-        ${d.layers.length ? nothing : html`<span class="small">Die Ebenenliste konnte noch nicht geladen werden${d.errors["caps"] ? `: ${d.errors["caps"]}` : ""}.</span>`}
         ${this.toggle("Vorschau mitrechnen", "Fragt auch die kommenden zwei Stunden ab (für „Regen in x Minuten“)", s.nowcast, (v) => void this.save({ nowcast: v }))}
         <div><button class="btn quiet" ?disabled=${this.busy} @click=${() => void this.refresh()}>Jetzt aktualisieren</button></div>
+        <details class="adv">
+          <summary>Erweitert</summary>
+          <span class="small">Hier musst du normalerweise nichts ändern.</span>
+          <div class="grid2">
+            <label class="field"
+              >Radar-Ebene des DWD
+              <select @change=${(e: Event) => void this.save({ radar_layer: (e.target as HTMLSelectElement).value })}>
+                ${layerKnown ? nothing : html`<option value=${s.radar_layer} selected>${bare(s.radar_layer)}</option>`}
+                ${d.layers.map((l) => html`<option value=${l.name} ?selected=${bare(l.name) === bare(s.radar_layer)}>${LAYER_LABEL[bare(l.name)] ?? l.title}</option>`)}
+              </select></label
+            >
+            ${this.numField("Korrekturfaktor für Radarwerte", s.value_scale, 0.001, 1000, (v) => void this.save({ value_scale: v }))}
+          </div>
+        </details>
       </section>
       <section class="card">
         <h2>Warnungen</h2>
-        <span class="small">Aktuelle Warnzelle: <strong>${s.warncell_id || "keine"}</strong></span>
-        <div class="row2">
-          <input
-            type="text"
-            placeholder="Ort suchen, z. B. Köpenick"
-            aria-label="Ort für Warnungen suchen"
-            .value=${this.cellQuery}
-            @input=${(e: Event) => (this.cellQuery = (e.target as HTMLInputElement).value)}
-            @keydown=${(e: KeyboardEvent) => e.key === "Enter" && void this.searchCells()}
-          />
-          <button class="btn" @click=${() => void this.searchCells()}>Suchen</button>
-        </div>
-        ${this.cells !== null
-          ? this.cells.length
-            ? html`<div class="cells">
-                ${this.cells.map(
-                  (c) => html`<button class="cell" @click=${() => void this.pickCell(c.id)}><span>${c.name}</span><span class="small">${c.id}</span></button>`,
-                )}
-              </div>`
-            : html`<div class="empty">Nichts gefunden. Alternativ die Warnzellen-ID direkt eintragen.</div>`
-          : nothing}
-        <label class="field" style="max-width:320px"
-          >Warnzellen-ID direkt eintragen
-          <input type="text" inputmode="numeric" .value=${s.warncell_id} @change=${(e: Event) => void this.save({ warncell_id: (e.target as HTMLInputElement).value.replace(/\D/g, "") })} />
-        </label>
+        <span class="small">Amtliche Warnungen des Deutschen Wetterdienstes, automatisch für die Koordinaten deines Zuhauses und deiner weiteren Orte.</span>
         <label class="field" style="max-width:320px"
           >Hinweis ab Stufe
           <select @change=${(e: Event) => void this.save({ warn_min_level: Number((e.target as HTMLSelectElement).value) })}>
@@ -763,16 +747,6 @@ export class WeatherCenterPanel extends LitElement {
     this.found = null;
     this.placeQuery = "";
     await this.save({ places: [...(this.data?.settings.places ?? []), { ...p, id: "" }] }, `${p.name} gespeichert`);
-  }
-
-  private async searchCells(): Promise<void> {
-    const res = await this.call<{ cells: { id: string; name: string }[] }>({ type: "weather_center/find_warncell", query: this.cellQuery });
-    if (res) this.cells = res.cells;
-  }
-
-  private async pickCell(id: string): Promise<void> {
-    this.cells = null;
-    await this.save({ warncell_id: id }, "Warnzelle gespeichert");
   }
 
   private numField(label: string, value: number, low: number, high: number, onSave: (v: number) => void): TemplateResult {

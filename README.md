@@ -10,7 +10,7 @@ Home-Assistant-Integration mit eigenem Menüpunkt **Wetter**: Wetter und Vorhers
 | Weitere Orte (Vorhersage und Ortssuche) | [Open-Meteo](https://open-meteo.com/), ohne Schlüssel, nur für nicht kommerzielle Nutzung, CC BY 4.0 |
 | Radarkarte | DWD-GeoServer (WMS) auf der amtlichen Karte basemap.de (ohne Schlüssel), im Panel umschaltbar auf Windy |
 | „Regen in x Minuten“ | Radarwert am eigenen Standort (WMS GetFeatureInfo) für jetzt und die nächsten zwei Stunden |
-| Warnungen | DWD-GeoServer (WFS, Ebene `dwd:Warnungen_Gemeinden`) für eine Warnzelle |
+| Warnungen | DWD-GeoServer (WFS, Ebene `dwd:Warnungen_Gemeinden`) für die Koordinaten des Orts |
 
 Quelle der DWD-Daten: Deutscher Wetterdienst, Nutzungsbedingungen siehe <https://www.dwd.de/copyright>. Kartenhintergrund: © GeoBasis-DE / BKG, CC BY 4.0.
 
@@ -18,12 +18,11 @@ Quelle der DWD-Daten: Deutscher Wetterdienst, Nutzungsbedingungen siehe <https:/
 
 1. Über HACS als benutzerdefiniertes Repository (Kategorie *Integration*) oder den Ordner `custom_components/weather_center` nach `config/custom_components/` kopieren.
 2. Home Assistant neu starten, dann *Einstellungen → Geräte & Dienste → Integration hinzufügen → Wetter*. Ein Klick; die erste Wetterentität wird vorgewählt.
-3. Im Menüpunkt **Wetter → Einstellungen** den Ort für Warnungen suchen (z. B. „Köpenick“) und die Radar-Ebene prüfen.
+3. Im Menüpunkt **Wetter** über das Plus weitere Orte anlegen (optional).
 
 ## Wichtig beim ersten Start
 
-- Die **Radar-Ebene** liest das Modul beim Start aus dem Dienst aus und bietet sie zur Auswahl an. Voreingestellt ist `dwd:Niederschlagsradar`. Zeigt die Karte nichts oder sind die Werte seltsam, die Ebene wechseln. Liefert eine Ebene nicht mm/h, gibt es den Faktor in den Einstellungen.
-- Die **Warnzellen-Suche** fragt den DWD nach Namen ab. Findet sie nichts, die Warnzellen-ID direkt eintragen.
+- Voreingestellt ist die Radar-Ebene `dwd:Niederschlagsradar` (RV-Produkt). Ihre Punktwerte sind mm je fünf Minuten und werden auf mm/h umgerechnet. Andere Ebenen stehen in den Einstellungen unter „Erweitert“.
 - Entitäten und Panel sind erst gegen ein echtes Home Assistant zu prüfen; die Tests laufen mit nachgebautem Home Assistant und Test-Antworten.
 
 ## Entitäten

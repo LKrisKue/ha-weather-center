@@ -28,7 +28,7 @@ def _need(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: 
 
 @callback
 def async_register_websocket(hass: HomeAssistant) -> None:
-    for command in (ws_get, ws_save_settings, ws_find_warncell, ws_refresh, ws_place, ws_find_place):
+    for command in (ws_get, ws_save_settings, ws_refresh, ws_place, ws_find_place):
         websocket_api.async_register_command(hass, command)
 
 
@@ -51,20 +51,6 @@ def ws_save_settings(
         return
     center.save_settings(msg["settings"])
     connection.send_result(msg["id"], center.as_dict())
-
-
-@websocket_api.require_admin
-@websocket_api.websocket_command({vol.Required("type"): "weather_center/find_warncell", vol.Required("query"): str})
-@websocket_api.async_response
-async def ws_find_warncell(
-    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
-) -> None:
-    if (center := _need(hass, connection, msg)) is None:
-        return
-    try:
-        connection.send_result(msg["id"], {"cells": await center.async_find_warncell(msg["query"])})
-    except Exception as err:  # noqa: BLE001
-        connection.send_error(msg["id"], "lookup_failed", f"Suche fehlgeschlagen: {err}")
 
 
 @websocket_api.websocket_command({vol.Required("type"): "weather_center/refresh"})

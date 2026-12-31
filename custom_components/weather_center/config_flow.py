@@ -1,4 +1,4 @@
-"""Einrichtung: ein Klick. Wetterentität, Warnzelle und Radar stellst du danach im Menüpunkt „Wetter“ ein."""
+"""Einrichtung: ein Klick. Wetterentität, Orte und Radar stellst du danach im Menüpunkt „Wetter“ ein."""
 
 from __future__ import annotations
 
