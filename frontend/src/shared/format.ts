@@ -113,9 +113,21 @@ export function formatWhen(iso: string | null, now: Date = new Date()): string {
 }
 
 const COMPASS = ["N", "NO", "O", "SO", "S", "SW", "W", "NW"];
-export function windDirection(deg: number | null | undefined): string {
-  if (deg === null || deg === undefined || Number.isNaN(deg)) return "";
+/** Grad oder schon eine Himmelsrichtung (die DWD-Integration liefert „SW“). */
+export function windDirection(dir: number | string | null | undefined): string {
+  if (dir === null || dir === undefined || dir === "") return "";
+  const deg = Number(dir);
+  if (Number.isNaN(deg)) return String(dir).toUpperCase().replaceAll("E", "O");
   return COMPASS[Math.round((((deg % 360) + 360) % 360) / 45) % 8]!;
+}
+
+/** Drehung für einen Pfeil, der zeigt, wohin der Wind weht. */
+export function windArrow(dir: number | string | null | undefined): number | null {
+  const name = windDirection(dir);
+  if (!name) return null;
+  const deg = Number(dir);
+  const from = Number.isNaN(deg) ? COMPASS.indexOf(name.length > 2 ? name.slice(-2) : name) * 45 : deg;
+  return from < 0 ? null : (from + 180) % 360;
 }
 
 /** Radar-Bilder für die Animation: Zeiten ausdünnen, letzte Messung finden. */
@@ -194,4 +206,35 @@ export function rainFill(mm: number | null | undefined, full: number): number {
 
 export function formatMm(mm: number | null | undefined): string {
   return mm === null || mm === undefined ? "" : mm.toFixed(1).replace(".", ",");
+}
+
+const COLORS: [number, [number, number, number]][] = [
+  [-10, [96, 125, 214]],
+  [0, [86, 166, 232]],
+  [8, [72, 188, 190]],
+  [16, [124, 193, 96]],
+  [24, [240, 180, 50]],
+  [32, [226, 92, 56]],
+];
+
+export function tempColor(t: number): string {
+  const hi = COLORS.findIndex(([v]) => t <= v);
+  if (hi === 0) return `rgb(${COLORS[0]![1].join(" ")})`;
+  if (hi < 0) return `rgb(${COLORS[COLORS.length - 1]![1].join(" ")})`;
+  const [v0, c0] = COLORS[hi - 1]!;
+  const [v1, c1] = COLORS[hi]!;
+  const k = (t - v0) / (v1 - v0);
+  return `rgb(${c0.map((c, i) => Math.round(c + (c1[i]! - c) * k)).join(" ")})`;
+}
+
+/** Dauer in Sekunden als „4,1 Std.“ oder „20 Min.“. */
+export function formatSpan(sec: number | null | undefined): string {
+  if (sec === null || sec === undefined) return "";
+  const min = Math.round(sec / 60);
+  return min < 60 ? `${min} Min.` : `${(min / 60).toFixed(1).replace(".", ",")} Std.`;
+}
+
+/** Tagesname für die Liste: „Heute“, sonst „Fr“. */
+export function dayName(iso: string, now: Date = new Date()): string {
+  return formatDay(iso, now) === "Heute" ? "Heute" : dayParts(iso).name;
 }

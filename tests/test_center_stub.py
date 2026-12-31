@@ -367,3 +367,75 @@ def test_unknown_layer_is_replaced():
         assert c.radar_layer == "Radar_rv_product" and c.radar_times
 
     run(go())
+
+
+METEO = {
+    "utc_offset_seconds": 3600,
+    "current": {"time": "2026-12-31T13:00", "temperature_2m": 7.1, "apparent_temperature": 1.2, "weather_code": 61,
+                "is_day": 1, "wind_speed_10m": 20, "wind_direction_10m": 230, "relative_humidity_2m": 80, "pressure_msl": 1001},
+    "hourly": {"time": ["2026-12-31T11:00", "2026-12-31T13:00", "2026-12-31T14:00", "2027-01-01T00:00"],
+               "temperature_2m": [5, 7, 6, 4], "weather_code": [3, 61, 0, 0], "is_day": [1, 1, 1, 0],
+               "relative_humidity_2m": [70, 80, 90, None], "precipitation": [0, 0.4, 0, 0]},
+    "daily": {"time": ["2026-12-31", "2027-01-01"], "weather_code": [61, 71], "temperature_2m_max": [8, 6],
+              "temperature_2m_min": [4, None], "precipitation_hours": [3, 0], "sunshine_duration": [1200, 0]},
+}
+STUTTGART = {"name": "Stuttgart", "latitude": 48.78232, "longitude": 9.17702, "country": "DE", "region": "Baden-Württemberg"}
+
+
+def test_places_are_cleaned_and_saved():
+    hass, entry, session, c = make()
+    session.add("geocoding-api", {"results": [{"name": "Stuttgart", "latitude": 48.78, "longitude": 9.18, "country_code": "DE",
+                                              "admin1": "Baden-Württemberg", "country": "Deutschland"}, {"name": "ohne Ort"}]})
+
+    async def go():
+        assert await c.async_find_place("S") == []
+        found = await c.async_find_place("Stuttgart")
+        assert found == [{"name": "Stuttgart", "region": "Baden-Württemberg, Deutschland", "latitude": 48.78,
+                          "longitude": 9.18, "country": "DE"}]
+        c.save_settings({"places": [STUTTGART, STUTTGART, {"name": "kaputt"}, {"name": "x", "latitude": 99, "longitude": 0}]})
+        await hass.settle()
+        assert [p["id"] for p in c.settings["places"]] == ["48.7823,9.177"]
+
+    run(go())
+
+
+def test_place_has_forecast_radar_and_warnings():
+    hass, entry, session, c = make({"places": [STUTTGART]})
+    session.add("api.open-meteo.com", METEO)
+    session.add("bbox=9.17", WARN)
+
+    async def go():
+        await c.async_refresh(force=True)
+        assert await c.async_place("weg") is None
+        d = await c.async_place("48.7823,9.177")
+        assert d["place"] and d["weather"]["condition"] == "rainy" and d["weather"]["name"] == "Stuttgart"
+        assert [h["datetime"] for h in d["hourly"]] == ["2026-12-31T12:00:00.000Z", "2026-12-31T13:00:00.000Z", "2026-12-31T23:00:00.000Z"]
+        assert [h["condition"] for h in d["hourly"]] == ["rainy", "sunny", "clear-night"]
+        assert d["daily"][0]["humidity"] == 80 and d["daily"][0]["precipitation_duration"] == 10800
+        assert d["daily"][1]["condition"] == "snowy" and "templow" not in d["daily"][1]
+        assert d["rain"]["minutes_to_rain"] == 20 and d["radar"]["lat"] == 48.7823
+        assert [w["id"] for w in d["warnings"]] == ["w1", "w2"] and d["warning_level"] == 3 and not d["errors"]
+        # Zuhause bleibt unberührt, und der zweite Aufruf kommt aus dem Zwischenspeicher
+        assert c.weather["name"] == "Berlin" and c.warnings == [] and c.as_dict()["radar"]["lat"] == 52.4
+        n = len(session.calls)
+        await c.async_place("48.7823,9.177")
+        assert len(session.calls) == n
+
+    run(go())
+
+
+def test_place_abroad_and_failures():
+    hass, entry, session, c = make({"places": [{**STUTTGART, "name": "Wien", "country": "AT"}, {**STUTTGART, "latitude": 50}]})
+
+    async def go():
+        await c.async_refresh(force=True)
+        n = len(session.calls)
+        d = await c.async_place("48.7823,9.177")  # Open-Meteo nicht erreichbar
+        assert len(session.calls) == n + 1 and "weather" in d["errors"] and d["rain"] == {} and d["warnings"] == []
+        CLOCK["now"] += timedelta(seconds=61)
+        session.add("api.open-meteo.com", METEO)
+        assert (await c.async_place("48.7823,9.177"))["weather"]["temperature"] == 7.1
+        session.add("request=GetFeature&", "Fehler", status=503)
+        assert "warnings" in (await c.async_place("50.0,9.177"))["errors"]
+
+    run(go())

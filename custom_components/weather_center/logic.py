@@ -25,6 +25,9 @@ from .const import (
     OWS_URL,
     SEVERITY_LEVEL,
     WARN_TYPE,
+    GEOCODE_URL,
+    MAX_PLACES,
+    METEO_URL,
     WMS_URL,
 )
 
@@ -347,6 +350,159 @@ def max_level(warnings: list[dict[str, Any]], active_only: bool = True) -> int:
     return max([w["level"] for w in warnings if w["active"] or not active_only] or [0])
 
 
+def warnings_at_urls(lat: float, lon: float) -> list[str]:
+    """Warnungen an einem Punkt. Die Achsenfolge von BBOX ist je nach Dienst verschieden, deshalb beide:
+    Die falsche liegt weit außerhalb Deutschlands und liefert nichts."""
+    d = 0.002
+    out = []
+    for x, y in ((lon, lat), (lat, lon)):
+        q = {
+            "service": "WFS",
+            "version": "2.0.0",
+            "request": "GetFeature",
+            "typeName": WARN_TYPE,
+            "outputFormat": "application/json",
+            "bbox": f"{x - d:.4f},{y - d:.4f},{x + d:.4f},{y + d:.4f},EPSG:4326",
+        }
+        out.append(f"{OWS_URL}?{urlencode(q)}")
+    return out
+
+
+# ---------------------------------------------------------------- Weitere Orte (Open-Meteo)
+
+_HOURLY = {
+    "temperature_2m": "temperature", "precipitation_probability": "precipitation_probability",
+    "precipitation": "precipitation", "wind_speed_10m": "wind_speed", "wind_gusts_10m": "wind_gust_speed",
+    "wind_direction_10m": "wind_bearing", "relative_humidity_2m": "humidity", "dew_point_2m": "dew_point",
+    "pressure_msl": "pressure", "cloud_cover": "cloud_coverage",
+}
+_DAILY = {
+    "temperature_2m_max": "temperature", "temperature_2m_min": "templow", "precipitation_sum": "precipitation",
+    "precipitation_probability_max": "precipitation_probability", "wind_speed_10m_max": "wind_speed",
+    "wind_gusts_10m_max": "wind_gust_speed", "wind_direction_10m_dominant": "wind_bearing",
+    "uv_index_max": "uv_index", "sunshine_duration": "sun_duration",
+}
+_CURRENT = {
+    "temperature_2m": "temperature", "apparent_temperature": "apparent_temperature",
+    "relative_humidity_2m": "humidity", "wind_speed_10m": "wind_speed", "wind_direction_10m": "wind_bearing",
+    "pressure_msl": "pressure",
+}
+
+
+def meteo_url(lat: float, lon: float) -> str:
+    q = {
+        "latitude": f"{lat:.3f}",
+        "longitude": f"{lon:.3f}",
+        "current": ",".join([*_CURRENT, "weather_code", "is_day"]),
+        "hourly": ",".join([*_HOURLY, "weather_code", "is_day"]),
+        "daily": ",".join([*_DAILY, "weather_code", "precipitation_hours"]),
+        "timezone": "auto",
+        "forecast_days": 10,
+    }
+    return f"{METEO_URL}?{urlencode(q)}"
+
+
+def wmo_condition(code: Any, is_day: Any = 1) -> str:
+    """Wettercode der WMO → Wetterlage in Home Assistant."""
+    if not isinstance(code, (int, float)):
+        return "cloudy"
+    c = int(code)
+    if c <= 1:
+        return "sunny" if is_day != 0 else "clear-night"
+    if c == 2:
+        return "partlycloudy"
+    if c in (45, 48):
+        return "fog"
+    if c in (56, 57, 66, 67):
+        return "snowy-rainy"
+    if c in (65, 82):
+        return "pouring"
+    if 51 <= c <= 64 or c in (80, 81):
+        return "rainy"
+    if 71 <= c <= 77 or c in (85, 86):
+        return "snowy"
+    if 95 <= c <= 99:
+        return "lightning-rainy"
+    return "cloudy"
+
+
+def _columns(block: dict[str, Any], names: dict[str, str]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for i, stamp in enumerate(block.get("time") or []):
+        row: dict[str, Any] = {"time": stamp}
+        for src, dst in {**names, "weather_code": "code", "is_day": "is_day", "precipitation_hours": "wet"}.items():
+            values = block.get(src) or []
+            if i < len(values) and values[i] is not None:
+                row[dst] = values[i]
+        rows.append(row)
+    return rows
+
+
+def parse_meteo(payload: dict[str, Any], now: datetime) -> dict[str, Any]:
+    """Antwort von Open-Meteo in dieselbe Form bringen wie Wetter und Vorhersagen aus Home Assistant."""
+    offset = timedelta(seconds=payload.get("utc_offset_seconds") or 0)
+    current = payload["current"]
+    weather = {dst: current[src] for src, dst in _CURRENT.items() if current.get(src) is not None}
+    weather["condition"] = wmo_condition(current.get("weather_code"), current.get("is_day"))
+    weather.update({"temperature_unit": "°C", "wind_speed_unit": "km/h", "pressure_unit": "hPa"})
+
+    hourly: list[dict[str, Any]] = []
+    per_day: dict[str, list[dict[str, Any]]] = {}
+    for row in _columns(payload.get("hourly") or {}, _HOURLY):
+        stamp = row.pop("time")
+        per_day.setdefault(stamp[:10], []).append(row)
+        at = datetime.fromisoformat(stamp).replace(tzinfo=UTC) - offset
+        if at > now - timedelta(hours=1) and len(hourly) < 48:
+            item = {k: v for k, v in row.items() if k not in ("code", "is_day")}
+            hourly.append({"datetime": iso_z(at), "condition": wmo_condition(row.get("code"), row.get("is_day")), **item})
+
+    daily: list[dict[str, Any]] = []
+    for row in _columns(payload.get("daily") or {}, _DAILY):
+        day = row.pop("time")
+        item = {k: v for k, v in row.items() if k not in ("code", "is_day", "wet")}
+        if "wet" in row:
+            item["precipitation_duration"] = row["wet"] * 3600
+        for key in ("humidity", "dew_point", "pressure", "cloud_coverage"):
+            values = [h[key] for h in per_day.get(day, []) if key in h]
+            if values:
+                item[key] = round(sum(values) / len(values), 1)
+        # Mittag ohne Zeitzone: So bleibt es überall derselbe Kalendertag.
+        daily.append({"datetime": f"{day}T12:00:00", "condition": wmo_condition(row.get("code")), **item})
+    return {"weather": weather, "hourly": hourly, "daily": daily}
+
+
+def geocode_url(query: str) -> str:
+    return f"{GEOCODE_URL}?{urlencode({'name': query.strip()[:80], 'count': 8, 'language': 'de', 'format': 'json'})}"
+
+
+def parse_geocode(payload: Any) -> list[dict[str, Any]]:
+    out = []
+    for r in (payload or {}).get("results") or []:
+        if r.get("latitude") is None or r.get("longitude") is None or not r.get("name"):
+            continue
+        region = [x for x in (r.get("admin3"), r.get("admin1"), r.get("country")) if x and x != r["name"]]
+        out.append({"name": r["name"], "region": ", ".join(dict.fromkeys(region)), "latitude": r["latitude"],
+                    "longitude": r["longitude"], "country": r.get("country_code") or ""})
+    return out
+
+
+def clean_places(raw: Any) -> list[dict[str, Any]]:
+    """Gespeicherte Orte prüfen: nur vollständige, ohne Doppelte."""
+    out: dict[str, dict[str, Any]] = {}
+    for p in raw if isinstance(raw, list) else []:
+        try:
+            lat, lon = round(float(p["latitude"]), 4), round(float(p["longitude"]), 4)
+            name = str(p["name"]).strip()[:60]
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not name or not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            continue
+        pid = f"{lat},{lon}"
+        out[pid] = {"id": pid, "name": name, "region": str(p.get("region") or "")[:120],
+                    "latitude": lat, "longitude": lon, "country": str(p.get("country") or "")[:2].upper()}
+    return list(out.values())[:MAX_PLACES]
+
+
 # ---------------------------------------------------------------- Einstellungen
 
 def settings_from_options(options: dict[str, Any], default_lat: float, default_lon: float) -> dict[str, Any]:
@@ -371,5 +527,6 @@ def settings_from_options(options: dict[str, Any], default_lat: float, default_l
         "notify": bool(options.get("notify", DEFAULT_NOTIFY)),
         "notify_warnings": bool(options.get("notify_warnings", DEFAULT_NOTIFY_WARN)),
         "notify_rain": bool(options.get("notify_rain", DEFAULT_NOTIFY_RAIN)),
+        "places": clean_places(options.get("places")),
         "map_zoom": int(num("map_zoom", DEFAULT_MAP_ZOOM, 5, 11)),
     }

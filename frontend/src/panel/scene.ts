@@ -42,6 +42,16 @@ export function weatherIcon(condition = "cloudy", night = false): TemplateResult
   return html`<svg class="wi" viewBox="0 0 32 34" aria-hidden="true">${body}</svg>`;
 }
 
+/** Halbe Sonne am Horizont mit Pfeil nach oben oder unten. */
+export function sunIcon(rise: boolean): TemplateResult {
+  return html`<svg class="wi" viewBox="0 0 32 34" aria-hidden="true">
+    <path d="M8 25a8 8 0 0 1 16 0z" fill="#f7b733" />
+    <path d="M4 20l2 1.200M28 20l-2 1.200M8.500 13.500l1.500 2M23.500 13.500l-1.500 2" stroke="#f7b733" stroke-width="2" stroke-linecap="round" />
+    <path d="M3 28.500h26" stroke="#8b9aa6" stroke-width="2.200" stroke-linecap="round" />
+    <path d=${rise ? "M16 12V4m-3.500 3.500L16 4l3.500 3.500" : "M16 4v8m-3.500-3.500L16 12l3.500-3.500"} fill="none" stroke="#8b9aa6" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round" />
+  </svg>`;
+}
+
 function sky(c: string, night: boolean): [string, string] {
   if (night) return CLEAR.has(c) || c === "partlycloudy" ? ["#14234a", "#4a6291"] : ["#222f45", "#56657c"];
   if (CLEAR.has(c)) return ["#4aa3df", "#d3ecf7"];

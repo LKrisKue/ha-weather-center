@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "weather_center"
-VERSION = "0.2.2"
+VERSION = "0.3.0"
 
 STORAGE_VERSION = 1
 ENTITY_PREFIX = "weather_center"
@@ -13,6 +13,12 @@ WMS_URL = "https://maps.dwd.de/geoserver/dwd/wms"
 OWS_URL = "https://maps.dwd.de/geoserver/dwd/ows"
 WARN_TYPE = "dwd:Warnungen_Gemeinden"
 LAYER_WMS_URL = "https://maps.dwd.de/geoserver/dwd/{layer}/wms"  # Angaben zu nur einer Ebene
+
+# Weitere Orte (nicht kommerziell frei, ohne Schlüssel, CC BY 4.0: open-meteo.com)
+METEO_URL = "https://api.open-meteo.com/v1/forecast"
+GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
+PLACE_EVERY = 600
+MAX_PLACES = 12
 DEFAULT_RADAR_LAYER = "dwd:Niederschlagsradar"
 
 # Einstellungen (Optionen)

@@ -86,7 +86,7 @@ export const baseStyles = css`
     bottom: 0;
     z-index: 3;
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(2, 1fr);
     min-height: 68px;
     padding: 4px 8px env(safe-area-inset-bottom);
     border-top: 1px solid var(--wc-line);

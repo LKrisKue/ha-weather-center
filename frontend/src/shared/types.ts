@@ -13,6 +13,16 @@ export interface Settings {
   notify_warnings: boolean;
   notify_rain: boolean;
   map_zoom: number;
+  places: Place[];
+}
+
+export interface Place {
+  id: string;
+  name: string;
+  region: string;
+  latitude: number;
+  longitude: number;
+  country: string;
 }
 
 export interface Rain {
@@ -52,6 +62,18 @@ export interface ForecastItem {
   precipitation?: number | null;
   precipitation_probability?: number | null;
   wind_speed?: number | null;
+  wind_gust_speed?: number | null;
+  wind_bearing?: number | string | null;
+  humidity?: number | null;
+  dew_point?: number | null;
+  pressure?: number | null;
+  cloud_coverage?: number | null;
+  fog_probability?: number | null;
+  uv_index?: number | null;
+  /** Sekunden */
+  sun_duration?: number | null;
+  /** Sekunden */
+  precipitation_duration?: number | null;
 }
 
 export interface Layer {
@@ -61,6 +83,8 @@ export interface Layer {
 }
 
 export interface Snapshot {
+  /** Kennung des gespeicherten Orts; fehlt beim Zuhause. */
+  place?: string;
   version: string;
   settings: Settings;
   weather: Record<string, unknown> & { condition?: string; temperature?: number; humidity?: number; name?: string };
@@ -88,5 +112,6 @@ export interface Hass {
     subscribeEvents(cb: () => void, event: string): Promise<() => void>;
   };
   states: Record<string, HassState>;
+  user?: { is_admin?: boolean };
   dockedSidebar?: "docked" | "always_hidden" | "auto";
 }

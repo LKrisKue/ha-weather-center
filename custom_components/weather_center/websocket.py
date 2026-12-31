@@ -28,7 +28,7 @@ def _need(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: 
 
 @callback
 def async_register_websocket(hass: HomeAssistant) -> None:
-    for command in (ws_get, ws_save_settings, ws_find_warncell, ws_refresh):
+    for command in (ws_get, ws_save_settings, ws_find_warncell, ws_refresh, ws_place, ws_find_place):
         websocket_api.async_register_command(hass, command)
 
 
@@ -74,3 +74,29 @@ async def ws_refresh(hass: HomeAssistant, connection: websocket_api.ActiveConnec
         return
     await center.async_refresh(force=True)
     connection.send_result(msg["id"], center.as_dict())
+
+
+@websocket_api.websocket_command({vol.Required("type"): "weather_center/place", vol.Required("place"): str})
+@websocket_api.async_response
+async def ws_place(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    if (center := _need(hass, connection, msg)) is None:
+        return
+    data = await center.async_place(msg["place"])
+    if data is None:
+        connection.send_error(msg["id"], "unknown_place", "Diesen Ort gibt es nicht mehr")
+    else:
+        connection.send_result(msg["id"], data)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "weather_center/find_place", vol.Required("query"): str})
+@websocket_api.async_response
+async def ws_find_place(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    if (center := _need(hass, connection, msg)) is None:
+        return
+    try:
+        connection.send_result(msg["id"], {"places": await center.async_find_place(msg["query"])})
+    except Exception as err:  # noqa: BLE001
+        connection.send_error(msg["id"], "lookup_failed", f"Ortssuche fehlgeschlagen: {err}")

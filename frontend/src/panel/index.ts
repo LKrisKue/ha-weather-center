@@ -5,9 +5,12 @@ import leafletCss from "leaflet/dist/leaflet.css";
 import {
   LEVEL_NAME,
   buildFrames,
+  dayName,
   dayParts,
   formatMm,
+  formatSpan,
   rainFill,
+  tempColor,
   tempSpan,
   conditionLabel,
   formatHour,
@@ -19,26 +22,38 @@ import {
   rainBar,
   rainHeadline,
   sortWarnings,
+  windArrow,
   windDirection,
   type Frame,
 } from "../shared/format.ts";
 import { windyUrl } from "../shared/radar.ts";
 import { baseStyles } from "../shared/styles.ts";
-import type { Hass, Settings, Snapshot } from "../shared/types.ts";
+import { isNight, sunTimes } from "../shared/sun.ts";
+import type { ForecastItem, Hass, Place, Settings, Snapshot } from "../shared/types.ts";
 import { RadarMap } from "./map.ts";
-import { sceneStyles, weatherIcon, weatherScene } from "./scene.ts";
+import { sceneStyles, sunIcon, weatherIcon, weatherScene } from "./scene.ts";
 import { panelStyles } from "./styles.ts";
 
-type Tab = "overview" | "radar" | "forecast" | "settings";
+type Tab = "overview" | "radar" | "settings";
+type HourMode = "weather" | "rain" | "wind";
 type Source = "dwd" | "windy";
 
 const SOURCE_KEY = "weather_center_radar_source";
+const PLACE_KEY = "weather_center_place";
 
-function storedSource(): Source {
+function recall(key: string): string {
   try {
-    return localStorage.getItem(SOURCE_KEY) === "windy" ? "windy" : "dwd";
+    return localStorage.getItem(key) ?? "";
   } catch {
-    return "dwd";
+    return "";
+  }
+}
+
+function remember(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // dann gilt die Wahl nur bis zum Neuladen
   }
 }
 
@@ -59,7 +74,13 @@ export class WeatherCenterPanel extends LitElement {
   @state() private cells: { id: string; name: string }[] | null = null;
   @state() private cellQuery = "";
   @state() private busy = false;
-  @state() private source: Source = storedSource();
+  @state() private hourMode: HourMode = "weather";
+  @state() private source: Source = recall(SOURCE_KEY) === "windy" ? "windy" : "dwd";
+  /** Gewählter Ort, leer = Zuhause */
+  @state() private place = recall(PLACE_KEY);
+  @state() private loadingPlace = false;
+  @state() private found: Omit<Place, "id">[] | null = null;
+  @state() private placeQuery = "";
 
   private unsub?: () => void;
   private toastTimer?: number;
@@ -101,8 +122,31 @@ export class WeatherCenterPanel extends LitElement {
   }
 
   private async load(): Promise<void> {
-    const snap = await this.call({ type: "weather_center/get" });
+    const wanted = this.place;
+    const snap = await this.call(wanted ? { type: "weather_center/place", place: wanted } : { type: "weather_center/get" });
+    if (wanted !== this.place) return; // inzwischen anderer Ort gewählt
+    this.loadingPlace = false;
     if (snap) this.data = snap;
+    else if (wanted && !this.data?.settings.places.some((p) => p.id === wanted)) this.pickPlace(""); // Ort gelöscht
+  }
+
+  private pickPlace(id: string): void {
+    if (id === this.place && this.data) return;
+    this.place = id;
+    remember(PLACE_KEY, id);
+    this.loadingPlace = true;
+    void this.load();
+  }
+
+  /** Antworten auf Speichern und Aktualisieren gelten immer fürs Zuhause. */
+  private async apply(snap: Snapshot): Promise<void> {
+    if (this.place && snap.settings.places.some((p) => p.id === this.place)) {
+      if (this.data) this.data = { ...this.data, settings: snap.settings };
+      return this.load();
+    }
+    this.place = "";
+    remember(PLACE_KEY, "");
+    this.data = snap;
   }
 
   private say(text: string): void {
@@ -114,7 +158,7 @@ export class WeatherCenterPanel extends LitElement {
   private async save(patch: Partial<Settings>, ok = "Gespeichert"): Promise<void> {
     const snap = await this.call({ type: "weather_center/save_settings", settings: patch });
     if (snap) {
-      this.data = snap;
+      await this.apply(snap);
       this.say(ok);
     }
   }
@@ -124,7 +168,7 @@ export class WeatherCenterPanel extends LitElement {
     const snap = await this.call({ type: "weather_center/refresh" });
     this.busy = false;
     if (snap) {
-      this.data = snap;
+      await this.apply(snap);
       this.say("Aktualisiert");
     }
   }
@@ -225,11 +269,7 @@ export class WeatherCenterPanel extends LitElement {
 
   private pickSource(source: Source): void {
     this.source = source;
-    try {
-      localStorage.setItem(SOURCE_KEY, source);
-    } catch {
-      // dann gilt die Wahl nur bis zum Neuladen
-    }
+    remember(SOURCE_KEY, source);
   }
 
   private sourceTabs(): TemplateResult {
@@ -240,9 +280,8 @@ export class WeatherCenterPanel extends LitElement {
 
   private navButtons(): TemplateResult[] {
     const items: [Tab, string, string][] = [
-      ["overview", "Übersicht", "mdi:weather-partly-cloudy"],
+      ["overview", "Wetter", "mdi:weather-partly-cloudy"],
       ["radar", "Radar", "mdi:radar"],
-      ["forecast", "Vorhersage", "mdi:calendar-week"],
     ];
     return items.map(
       ([id, label, icon]) => html`<button aria-current=${this.tab === id ? "page" : "false"} @click=${() => this.go(id)}>
@@ -257,18 +296,48 @@ export class WeatherCenterPanel extends LitElement {
   }
 
   private body(d: Snapshot): TemplateResult {
-    if (this.tab === "radar") return this.radarView(d);
-    if (this.tab === "forecast") return this.forecastView(d);
+    if (this.tab === "radar") return html`${this.placeBar(d)}${this.radarView(d)}`;
     if (this.tab === "settings") return this.settingsView(d);
-    return this.overviewView(d);
+    return html`${this.placeBar(d)}${this.overviewView(d)}`;
   }
 
   // ------------------------------------------------------------------ Übersicht
 
+  private placeBar(d: Snapshot): TemplateResult | typeof nothing {
+    const places = d.settings.places;
+    const admin = this.hass?.user?.is_admin !== false;
+    if (!places.length && !admin) return nothing;
+    const chip = (id: string, label: string, icon?: string) => html`<button
+      class="place"
+      aria-current=${this.place === id ? "true" : "false"}
+      @click=${() => this.pickPlace(id)}
+    >
+      ${icon ? html`<ha-icon icon=${icon}></ha-icon>` : nothing}${label}
+    </button>`;
+    return html`<nav class="places" aria-label="Orte" aria-busy=${this.loadingPlace}>
+      ${chip("", "Zuhause", "mdi:home")}${places.map((p) => chip(p.id, p.name))}
+      ${admin
+        ? html`<button class="place add" aria-label="Ort hinzufügen" @click=${() => this.go("settings")}><ha-icon icon="mdi:plus"></ha-icon>${places.length ? nothing : "Ort"}</button>`
+        : nothing}
+    </nav>`;
+  }
+
   private overviewView(d: Snapshot): TemplateResult {
-    return html`<div class="stack">
-      ${this.currentCard(d)} ${this.rainCard(d)} ${this.warningsCard(d)} ${this.errorsCard(d)}
+    return html`<div class="stack ${this.loadingPlace ? "loading" : ""}">
+      ${this.currentCard(d)} ${d.warnings.length ? this.warningsCard(d) : nothing} ${this.hoursCard(d)} ${this.daysCard(d)}
+      ${d.series.some((p) => p.mmh > 0) || d.errors["radar"] ? this.rainCard(d) : nothing}
+      ${d.warnings.length || (d.place && (!this.inGermany(d) || d.errors["warnings"])) ? nothing : this.warningsCard(d)} ${this.errorsCard(d)}
+      ${d.place
+        ? html`<span class="small"
+            >Vorhersage: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (CC BY 4.0).
+            ${this.inGermany(d) ? "Radar und Warnungen: Deutscher Wetterdienst." : "Radarwert und amtliche Warnungen gibt es nur für Orte in Deutschland."}</span
+          >`
+        : nothing}
     </div>`;
+  }
+
+  private inGermany(d: Snapshot): boolean {
+    return !d.place || d.settings.places.find((p) => p.id === d.place)?.country === "DE";
   }
 
   private currentCard(d: Snapshot): TemplateResult {
@@ -277,12 +346,12 @@ export class WeatherCenterPanel extends LitElement {
       return html`<section class="card">
         <h2>Aktuell</h2>
         <div class="empty">${d.errors["weather"] ?? "Keine Wetterentität gewählt."}</div>
-        <div><button class="btn primary" @click=${() => this.go("settings")}>Wetterentität wählen</button></div>
+        ${d.place ? nothing : html`<div><button class="btn primary" @click=${() => this.go("settings")}>Wetterentität wählen</button></div>`}
       </section>`;
     }
     const unit = (w["temperature_unit"] as string | undefined) ?? "°C";
     const windUnit = (w["wind_speed_unit"] as string | undefined) ?? "km/h";
-    const dir = windDirection(w["wind_bearing"] as number | undefined);
+    const dir = windDirection(w["wind_bearing"] as number | string | undefined);
     return html`<section class="card">
       ${this.scene(d)}
       <div class="hero">
@@ -333,7 +402,7 @@ export class WeatherCenterPanel extends LitElement {
     const ws = sortWarnings(d.warnings);
     return html`<section class="card">
       <h2>Warnungen</h2>
-      ${!d.settings.warncell_id
+      ${!d.place && !d.settings.warncell_id
         ? html`<div class="empty">Noch keine Warnzelle gewählt.</div>
             <div><button class="btn primary" @click=${() => this.go("settings")}>Ort für Warnungen wählen</button></div>`
         : ws.length
@@ -354,12 +423,12 @@ export class WeatherCenterPanel extends LitElement {
                   : nothing}
               </div>`,
             )
-          : html`<div class="empty">Keine Warnung für deinen Ort.</div>`}
+          : html`<div class="empty">${d.place ? "Keine Warnung für diesen Ort." : "Keine Warnung für deinen Ort."}</div>`}
     </section>`;
   }
 
   private errorsCard(d: Snapshot): TemplateResult | typeof nothing {
-    const keys = Object.keys(d.errors).filter((k) => !(k === "warnings" && !d.settings.warncell_id) && !(k === "weather" && !d.weather.condition));
+    const keys = Object.keys(d.errors).filter((k) => !(k === "warnings" && !d.place && !d.settings.warncell_id) && !(k === "weather" && !d.weather.condition));
     if (!keys.length) return nothing;
     return html`<div class="errors" role="status">
       ${keys.map((k) => html`<span>Hinweis (${k}): ${d.errors[k]}</span>`)}
@@ -428,16 +497,12 @@ export class WeatherCenterPanel extends LitElement {
 
   // ------------------------------------------------------------------ Vorhersage
 
-  private get night(): boolean {
-    return this.hass?.states["sun.sun"]?.state === "below_horizon";
-  }
-
   private scene(d: Snapshot): TemplateResult | typeof nothing {
     const w = d.weather;
     if (!w.condition) return nothing;
     const t = w.temperature;
     return html`<div class="banner-scene">
-      ${weatherScene(w.condition, this.night)}
+      ${weatherScene(w.condition, isNight(Date.now(), d.radar.lat, d.radar.lon))}
       <div class="over">
         ${t === undefined || t === null
           ? nothing
@@ -447,70 +512,126 @@ export class WeatherCenterPanel extends LitElement {
     </div>`;
   }
 
-  private rainCell(mm: number | null | undefined, full: number): TemplateResult {
-    return html`<span class="mm ${mm ? "" : "none"}" title="Niederschlag in mm"
-      ><i style="height:${rainFill(mm, full)}%"></i><b>${formatMm(mm)}</b></span
-    >`;
-  }
-
-  private forecastView(d: Snapshot): TemplateResult {
-    const unit = (d.weather["temperature_unit"] as string | undefined) ?? "°C";
-    const hours = d.hourly.slice(0, 48);
-    const temps = hours.map((h) => h.temperature).filter((t): t is number => typeof t === "number");
-    const warm = Math.max(...temps);
-    const range = Math.max(warm - Math.min(...temps), 1);
-    let lastDay = "";
-    return html`<section class="card fc-card">
-      ${this.scene(d)}
-      ${d.daily.length
-        ? html`<div class="fc-days" role="list" aria-label="Nächste Tage" tabindex="0">
-            ${d.daily.map((x) => {
-              const day = dayParts(x.datetime);
-              const span = tempSpan(d.daily, x);
-              return html`<div class="fc-day" role="listitem">
-                <span class="name">${day.name}</span><span class="date">${day.date}</span>
-                <span class="ic" role="img" aria-label=${conditionLabel(x.condition)}>${weatherIcon(x.condition)}</span>
-                <strong>${formatTemp(x.temperature, unit)}</strong>
-                <span class="range">${span ? html`<i style="top:${span.top}%;height:${span.height}%"></i>` : nothing}</span>
-                <span class="low">${formatTemp(x.templow, unit)}</span>
-                ${this.rainCell(x.precipitation, 5)}
-              </div>`;
-            })}
-          </div>`
-        : html`<div class="empty">Die Wetterentität liefert keine Tagesvorhersage.</div>`}
-      <hr />
-      ${hours.length
-        ? html`<div class="fc-hours" role="list" aria-label="Stündlich" tabindex="0">
-            ${hours.map((h) => {
-              const day = dayParts(h.datetime).name;
-              const first = day !== lastDay;
-              lastDay = day;
-              const shift = typeof h.temperature === "number" ? ((warm - h.temperature) / range) * 16 : 0;
-              return html`<div class="fc-hour" role="listitem">
-                <span class="name ${first ? "pill-day" : ""}" title=${formatHour(h.datetime)}>${first ? day : formatHour(h.datetime).slice(0, 2)}</span>
-                <span class="curve" style="transform:translateY(${shift}px)">
-                  <span class="ic" role="img" aria-label=${conditionLabel(h.condition)}>${weatherIcon(h.condition, this.isNight(h.datetime))}</span>
-                  <strong>${formatTemp(h.temperature, unit)}</strong>
-                </span>
-                ${this.rainCell(h.precipitation, 1)}
-                <span class="prob">${typeof h.precipitation_probability === "number" ? `${Math.round(h.precipitation_probability)}%` : ""}</span>
-              </div>`;
-            })}
-          </div>`
+  private hoursCard(d: Snapshot): TemplateResult {
+    const { lat, lon } = d.radar;
+    const now = Date.now();
+    const hours = d.hourly.map((h) => ({ h, ms: Date.parse(h.datetime) })).filter(({ ms }) => ms > now - 3_600_000).slice(0, 36);
+    const sub: Record<HourMode, string> = { weather: "Temperatur", rain: "Niederschlag in mm und Wahrscheinlichkeit", wind: "Wind und Böen in km/h" };
+    const cells: TemplateResult[] = [];
+    hours.forEach(({ h, ms }, i) => {
+      const at = new Date(ms);
+      if (i > 0 && at.getHours() === 0) cells.push(html`<div class="h-day" role="listitem"><span>${dayParts(h.datetime).name}</span></div>`);
+      cells.push(this.hourCell(h, i === 0 ? "Jetzt" : `${at.getHours()} Uhr`, isNight(ms + 1_800_000, lat, lon)));
+      const sun = this.hourMode === "weather" ? sunTimes(at, lat, lon) : null;
+      for (const [key, label] of [["rise", "Aufgang"], ["set", "Untergang"]] as const) {
+        const t = sun?.[key];
+        if (t === undefined || t < Math.max(ms, now) || t >= ms + 3_600_000) continue;
+        cells.push(html`<div class="h" role="listitem">
+          <span class="when">${formatHour(new Date(t).toISOString())}</span><span class="ic">${sunIcon(key === "rise")}</span><span class="prob"></span>
+          <span class="sunlabel">${label}</span>
+        </div>`);
+      }
+    });
+    const mode = (id: HourMode, label: string, icon: string) =>
+      html`<button aria-label=${label} aria-pressed=${this.hourMode === id} @click=${() => (this.hourMode = id)}><ha-icon icon=${icon}></ha-icon></button>`;
+    return html`<section class="card">
+      <div class="card-head">
+        <div>
+          <h2>Stündlich</h2>
+          <span class="small">${sub[this.hourMode]}</span>
+        </div>
+        <div class="modes" role="group" aria-label="Anzeige">
+          ${mode("weather", "Wetter", "mdi:weather-partly-cloudy")}${mode("rain", "Regen", "mdi:water")}${mode("wind", "Wind", "mdi:weather-windy")}
+        </div>
+      </div>
+      ${cells.length
+        ? html`<div class="hours" role="list" tabindex="0">${cells}</div>`
         : html`<div class="empty">Die Wetterentität liefert keine stündliche Vorhersage.</div>`}
-      <span class="small">Blau: Niederschlag in mm, bei den Stunden darunter die Regenwahrscheinlichkeit. Zum Weiterblättern wischen.</span>
+      ${d.rain.mmh === null || d.rain.mmh === undefined
+        ? nothing
+        : html`<div class="radar-line"><ha-icon icon="mdi:radar"></ha-icon><span>${rainHeadline(d.rain, d.settings.rain_horizon)}</span></div>`}
     </section>`;
   }
 
-  /** Nachtsymbol je Stunde, geschätzt aus den nächsten Sonnenzeiten von Home Assistant. */
-  private isNight(iso: string): boolean {
-    const a = this.hass?.states["sun.sun"]?.attributes;
-    const mins = (v: unknown) => {
-      const t = new Date(String(v ?? ""));
-      return Number.isNaN(t.getTime()) ? null : t.getHours() * 60 + t.getMinutes();
-    };
-    const [t, rise, set] = [mins(iso), mins(a?.["next_rising"]), mins(a?.["next_setting"])];
-    return t !== null && rise !== null && set !== null && (t < rise || t >= set);
+  private hourCell(h: ForecastItem, when: string, night: boolean): TemplateResult {
+    const prob = h.precipitation_probability;
+    let body: TemplateResult;
+    if (this.hourMode === "rain") {
+      body = html`<span class="tube"><i style="height:${rainFill(h.precipitation, 2)}%"></i></span>
+        <strong>${formatMm(h.precipitation) || "–"}</strong><span class="prob">${typeof prob === "number" ? `${Math.round(prob)} %` : ""}</span>`;
+    } else if (this.hourMode === "wind") {
+      const turn = windArrow(h.wind_bearing);
+      body = html`<span class="ic arrow">${turn === null ? nothing : html`<ha-icon icon="mdi:navigation" style="transform:rotate(${turn}deg)"></ha-icon>`}</span>
+        <strong>${typeof h.wind_speed === "number" ? Math.round(h.wind_speed) : "–"}</strong>
+        <span class="muted">${typeof h.wind_gust_speed === "number" ? Math.round(h.wind_gust_speed) : ""}</span>
+        <span class="muted">${windDirection(h.wind_bearing)}</span>`;
+    } else {
+      body = html`<span class="ic" role="img" aria-label=${conditionLabel(h.condition)}>${weatherIcon(h.condition, night)}</span>
+        <span class="prob">${typeof prob === "number" && prob >= 10 ? `${Math.round(prob)} %` : ""}</span>
+        <strong>${formatTemp(h.temperature)}</strong>`;
+    }
+    return html`<div class="h" role="listitem"><span class="when">${when}</span>${body}</div>`;
+  }
+
+  private daysCard(d: Snapshot): TemplateResult {
+    return html`<section class="card">
+      <h2>${d.daily.length > 1 ? `Nächste ${d.daily.length} Tage` : "Nächste Tage"}</h2>
+      ${d.daily.length
+        ? html`<div class="day-list">${d.daily.map((x) => this.dayRow(d, x))}</div>`
+        : html`<div class="empty">Die Wetterentität liefert keine Tagesvorhersage.</div>`}
+    </section>`;
+  }
+
+  private dayRow(d: Snapshot, x: ForecastItem): TemplateResult {
+    const span = tempSpan(d.daily, x);
+    const name = dayName(x.datetime);
+    const now = d.weather.temperature;
+    const dot = name === "Heute" && typeof now === "number" ? tempSpan(d.daily, { datetime: "", temperature: now, templow: now }) : null;
+    const prob = x.precipitation_probability;
+    const wind = typeof x.wind_speed === "number" ? `${Math.round(x.wind_speed)} km/h ${windDirection(x.wind_bearing)}`.trim() : "";
+    const sun = sunTimes(new Date(x.datetime), d.radar.lat, d.radar.lon);
+    const clock = (ms: number) => formatHour(new Date(ms).toISOString());
+    const pct = (v: number | null | undefined) => (typeof v === "number" ? `${Math.round(v)} %` : "");
+    const more: [string, string][] = [
+      ["Wetter", conditionLabel(x.condition)],
+      ["Böen", typeof x.wind_gust_speed === "number" ? `bis ${Math.round(x.wind_gust_speed)} km/h` : ""],
+      ["Regendauer", formatSpan(x.precipitation_duration)],
+      ["Luftfeuchte", pct(x.humidity)],
+      ["Taupunkt", typeof x.dew_point === "number" ? formatTemp(x.dew_point) : ""],
+      ["Luftdruck", typeof x.pressure === "number" ? `${Math.round(x.pressure)} hPa` : ""],
+      ["Bewölkung", pct(x.cloud_coverage)],
+      ["Nebel", pct(x.fog_probability)],
+      ["UV-Index", typeof x.uv_index === "number" ? String(Math.round(x.uv_index)) : ""],
+      ["Sonnenaufgang", sun ? clock(sun.rise) : ""],
+      ["Sonnenuntergang", sun ? clock(sun.set) : ""],
+    ];
+    return html`<details class="day">
+      <summary>
+        <span class="name">${name}</span>
+        <span class="sky"
+          ><span class="ic" role="img" aria-label=${conditionLabel(x.condition)}>${weatherIcon(x.condition)}</span
+          ><span class="prob">${typeof prob === "number" && prob >= 10 ? `${Math.round(prob)} %` : ""}</span></span
+        >
+        <span class="low">${formatTemp(x.templow)}</span>
+        <span class="span-bar"
+          >${span
+            ? html`<i
+                style="left:${100 - span.top - span.height}%;width:${span.height}%;background:linear-gradient(90deg,${tempColor(x.templow!)},${tempColor(x.temperature!)})"
+              ></i>`
+            : nothing}${dot ? html`<b style="left:${Math.min(Math.max(100 - dot.top - dot.height / 2, 3), 97)}%"></b>` : nothing}</span
+        >
+        <span class="high">${formatTemp(x.temperature)}</span>
+        <span class="extra">
+          ${typeof x.precipitation === "number" ? html`<span><ha-icon icon="mdi:water"></ha-icon>${formatMm(x.precipitation)} mm</span>` : nothing}
+          ${wind ? html`<span><ha-icon icon="mdi:weather-windy"></ha-icon>${wind}</span>` : nothing}
+          ${typeof x.sun_duration === "number" ? html`<span><ha-icon icon="mdi:white-balance-sunny"></ha-icon>${formatSpan(x.sun_duration)}</span>` : nothing}
+          <ha-icon class="chev" icon="mdi:chevron-down"></ha-icon>
+        </span>
+      </summary>
+      <dl>
+        ${more.filter(([, v]) => v).map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}
+      </dl>
+    </details>`;
   }
 
   // ------------------------------------------------------------------ Einstellungen
@@ -520,8 +641,9 @@ export class WeatherCenterPanel extends LitElement {
     const entities = Object.keys(this.hass?.states ?? {}).filter((k) => k.startsWith("weather.")).sort();
     const layerKnown = d.layers.some((l) => l.name === s.radar_layer);
     return html`<div class="stack">
+      ${this.placesCard(s)}
       <section class="card">
-        <h2>Wetter und Ort</h2>
+        <h2>Zuhause</h2>
         <div class="grid2">
           <label class="field"
             >Wetterentität
@@ -595,6 +717,52 @@ export class WeatherCenterPanel extends LitElement {
         ${this.toggle("Wenn Regen kommt", "Einmal, sobald Regen innerhalb des Zeitraums erwartet wird", s.notify_rain, (v) => void this.save({ notify_rain: v }))}
       </section>
     </div>`;
+  }
+
+  private placesCard(s: Settings): TemplateResult {
+    return html`<section class="card">
+      <h2>Weitere Orte</h2>
+      <span class="small">Oben in Wetter und Radar umschaltbar. Hinweise und Sensoren gelten weiter nur für dein Zuhause.</span>
+      ${s.places.map(
+        (p) => html`<div class="place-row">
+          <span class="txt"><span class="label">${p.name}</span><span class="small">${p.region}</span></span>
+          <button class="icon-btn" aria-label="${p.name} entfernen" @click=${() => void this.save({ places: s.places.filter((o) => o.id !== p.id) }, `${p.name} entfernt`)}>
+            <ha-icon icon="mdi:delete-outline"></ha-icon>
+          </button>
+        </div>`,
+      )}
+      ${s.places.length >= 12
+        ? html`<div class="empty">Mehr als 12 Orte gehen nicht. Entferne zuerst einen.</div>`
+        : html`<div class="row2">
+            <input
+              type="text"
+              placeholder="Ort suchen, z. B. Stuttgart"
+              aria-label="Ort suchen"
+              .value=${this.placeQuery}
+              @input=${(e: Event) => (this.placeQuery = (e.target as HTMLInputElement).value)}
+              @keydown=${(e: KeyboardEvent) => e.key === "Enter" && void this.searchPlaces()}
+            />
+            <button class="btn" @click=${() => void this.searchPlaces()}>Suchen</button>
+          </div>`}
+      ${this.found === null
+        ? nothing
+        : this.found.length
+          ? html`<div class="cells">
+              ${this.found.map((p) => html`<button class="cell" @click=${() => void this.addPlace(p)}><span>${p.name}</span><span class="small">${p.region}</span></button>`)}
+            </div>`
+          : html`<div class="empty">Nichts gefunden.</div>`}
+    </section>`;
+  }
+
+  private async searchPlaces(): Promise<void> {
+    const res = await this.call<{ places: Omit<Place, "id">[] }>({ type: "weather_center/find_place", query: this.placeQuery });
+    if (res) this.found = res.places;
+  }
+
+  private async addPlace(p: Omit<Place, "id">): Promise<void> {
+    this.found = null;
+    this.placeQuery = "";
+    await this.save({ places: [...(this.data?.settings.places ?? []), { ...p, id: "" }] }, `${p.name} gespeichert`);
   }
 
   private async searchCells(): Promise<void> {

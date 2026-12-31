@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { formatMm, rainFill, tempSpan } from "../src/shared/format.ts";
+import { formatMm, formatSpan, rainFill, tempColor, tempSpan, windArrow, windDirection } from "../src/shared/format.ts";
+import { isNight, sunTimes } from "../src/shared/sun.ts";
 import { windyUrl, wmsImageUrl } from "../src/shared/radar.ts";
 
 const box = { west: 1, south: 2, east: 3, north: 4 };
@@ -33,4 +34,35 @@ test("Vorhersage: Temperaturbalken und Regenfeld", () => {
   assert.equal(rainFill(20, 5), 100);
   assert.equal(formatMm(2.5), "2,5");
   assert.equal(formatMm(null), "");
+});
+
+test("Sonnenzeiten passen auf wenige Minuten", () => {
+  const near = (ms: number, iso: string) => assert.ok(Math.abs(ms - Date.parse(iso)) < 3 * 60_000, new Date(ms).toISOString());
+  const berlin = sunTimes(new Date(2026, 11, 31, 12), 52.52, 13.4)!;
+  near(berlin.rise, "2026-12-31T07:17:00Z");
+  near(berlin.set, "2026-12-31T15:02:00Z");
+  near(sunTimes(new Date(2026, 11, 31, 12), 48.78, 9.18)!.set, "2026-12-31T15:36:00Z");
+  assert.equal(sunTimes(new Date(2026, 11, 21, 12), 78, 15), null);
+  assert.equal(isNight(Date.parse("2026-12-31T20:00:00Z"), 52.52, 13.4), true);
+  assert.equal(isNight(Date.parse("2026-12-31T12:00:00Z"), 52.52, 13.4), false);
+});
+
+test("Windrichtung als Grad oder Text", () => {
+  assert.equal(windDirection("SW"), "SW");
+  assert.equal(windDirection("SE"), "SO");
+  assert.equal(windDirection(225), "SW");
+  assert.equal(windDirection(null), "");
+  assert.equal(windArrow("SW"), 45);
+  assert.equal(windArrow("SSW"), 45);
+  assert.equal(windArrow(0), 180);
+  assert.equal(windArrow(undefined), null);
+});
+
+test("Dauer und Temperaturfarbe", () => {
+  assert.equal(formatSpan(1200), "20 Min.");
+  assert.equal(formatSpan(14760), "4,1 Std.");
+  assert.equal(formatSpan(null), "");
+  assert.equal(tempColor(-20), "rgb(96 125 214)");
+  assert.equal(tempColor(0), "rgb(86 166 232)");
+  assert.equal(tempColor(50), "rgb(226 92 56)");
 });

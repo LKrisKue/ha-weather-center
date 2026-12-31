@@ -24,6 +24,7 @@ from .const import (
     CAPS_TIMEOUT,
     HTTP_TIMEOUT,
     LAYER_WMS_URL,
+    PLACE_EVERY,
     LEVEL_LABEL,
     NOWCAST_MAX_MIN,
     NOWCAST_STEP_MIN,
@@ -46,8 +47,14 @@ from .logic import (
     parse_warncells,
     parse_warnings,
     bare_name,
+    geocode_url,
+    meteo_url,
+    parse_geocode,
+    parse_meteo,
+    warnings_at_urls,
     find_layer,
     pick_layer,
+    parse_iso,
     radar_candidates,
     rain_summary,
     settings_from_options,
@@ -85,6 +92,8 @@ class WeatherCenter:
         self._listeners: list[Callable[[], None]] = []
         self._unsub: Callable[[], None] | None = None
         self._lock = asyncio.Lock()
+        self._places: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._place_locks: dict[str, asyncio.Lock] = {}
 
     # ------------------------------------------------------------------ Lebenszyklus
 
@@ -229,6 +238,33 @@ class WeatherCenter:
         layer = find_layer(self.layers, name)
         return parse_time_dimension(layer["time"]) if layer and layer.get("time") else []
 
+    def _radar_steps(self, times: list[datetime], now: datetime) -> list[datetime | None]:
+        steps: list[datetime | None]
+        if times and self.settings["nowcast"]:
+            steps = list(nowcast_times(times, now, NOWCAST_STEP_MIN, NOWCAST_MAX_MIN))
+        elif times:
+            steps = [t for t in times if t <= now][-1:]
+        else:
+            steps = [None]  # keine Zeitangabe bekannt: einfach den neuesten Stand fragen
+        return steps
+
+    async def _radar_points(
+        self, layer: str, lat: float, lon: float, steps: list[datetime | None], now: datetime
+    ) -> tuple[list[tuple[datetime, float]], Exception | None]:
+        """Radarwerte an einem Punkt, wenige Abfragen gleichzeitig."""
+        scale = self.settings["value_scale"]
+        gate = asyncio.Semaphore(3)
+
+        async def one(when: datetime | None) -> tuple[datetime, float]:
+            async with gate:
+                payload = await self._fetch(feature_info_url(layer, lat, lon, when), as_json=True)
+            # „kein Treffer“ heißt bei den Radarebenen meist: kein Niederschlag
+            return when or now, (parse_feature_value(payload) or 0.0) * scale
+
+        results = await asyncio.gather(*(one(w) for w in steps), return_exceptions=True)
+        failed = next((x for x in results if isinstance(x, Exception)), None)
+        return [x for x in results if not isinstance(x, BaseException)], failed
+
     async def _refresh_radar(self) -> None:
         cfg = self.settings
         now = dt_util.now()
@@ -236,26 +272,8 @@ class WeatherCenter:
         layer = self.radar_layer
         self.radar_times = [iso_z(t) for t in times if t >= now - timedelta(minutes=90)
                             and t <= now + timedelta(minutes=NOWCAST_MAX_MIN)]
-        steps: list[datetime | None]
-        if times and cfg["nowcast"]:
-            steps = list(nowcast_times(times, now, NOWCAST_STEP_MIN, NOWCAST_MAX_MIN))
-        elif times:
-            steps = [t for t in times if t <= now][-1:]
-        else:
-            steps = [None]  # keine Zeitangabe bekannt: einfach den neuesten Stand fragen
-        points: list[tuple[datetime, float]] = []
-        failed = None
-        for when in steps:
-            try:
-                payload = await self._fetch(
-                    feature_info_url(layer, cfg["latitude"], cfg["longitude"], when), as_json=True
-                )
-            except Exception as err:  # noqa: BLE001
-                failed = err
-                continue
-            value = parse_feature_value(payload)
-            # „kein Treffer“ heißt bei den Radarebenen meist: kein Niederschlag
-            points.append((when or now, (value or 0.0) * cfg["value_scale"]))
+        steps = self._radar_steps(times, now)
+        points, failed = await self._radar_points(layer, cfg["latitude"], cfg["longitude"], steps, now)
         if not points:
             if failed:
                 self._fail("radar", failed)
@@ -263,6 +281,69 @@ class WeatherCenter:
         self.series = [{"time": iso_z(t), "mmh": round(v, 2)} for t, v in points]
         self.rain = rain_summary(points, now, cfg["rain_threshold"], cfg["rain_horizon"])
         self._ok("radar")
+
+    # ------------------------------------------------------------------ Weitere Orte
+
+    async def async_find_place(self, query: str) -> list[dict[str, Any]]:
+        if len((query or "").strip()) < 2:
+            return []
+        return parse_geocode(await self._fetch(geocode_url(query), as_json=True))
+
+    async def async_place(self, place_id: str) -> dict[str, Any] | None:
+        """Alles für einen gespeicherten Ort, in derselben Form wie as_dict(). Zehn Minuten zwischengespeichert."""
+        place = next((p for p in self.settings["places"] if p["id"] == place_id), None)
+        if place is None:
+            return None
+        async with self._place_locks.setdefault(place_id, asyncio.Lock()):
+            at, data = self._places.get(place_id, (0.0, {}))
+            now = dt_util.now().timestamp()
+            if not data or now - at >= PLACE_EVERY:
+                data = await self._load_place(place, data)
+                # nach einem Fehler schon nach einer Minute erneut versuchen
+                self._places[place_id] = (now - (PLACE_EVERY - 60 if data["errors"] else 0), data)
+        base = self.as_dict()
+        return {**base, **data, "place": place_id,
+                "radar": {**base["radar"], "lat": place["latitude"], "lon": place["longitude"]}}
+
+    async def _load_place(self, place: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
+        lat, lon = place["latitude"], place["longitude"]
+        cfg, now = self.settings, dt_util.now()
+        errors: dict[str, str] = {}
+        out: dict[str, Any] = {"weather": old.get("weather", {}), "hourly": old.get("hourly", []),
+                               "daily": old.get("daily", []), "rain": {}, "series": [], "warnings": [],
+                               "warning_level": 0, "errors": errors}
+
+        def note(key: str, err: Exception) -> None:
+            errors[key] = f"{type(err).__name__}: {err}"[:200]
+
+        async def forecast() -> None:
+            try:
+                out.update(parse_meteo(await self._fetch(meteo_url(lat, lon), as_json=True), now))
+                out["weather"]["name"] = place["name"]
+            except Exception as err:  # noqa: BLE001
+                note("weather", err)
+
+        async def radar() -> None:
+            times = [t for t in (parse_iso(x) for x in self.radar_times) if t]
+            points, failed = await self._radar_points(self.radar_layer, lat, lon, self._radar_steps(times, now), now)
+            if points:
+                out["series"] = [{"time": iso_z(t), "mmh": round(v, 2)} for t, v in points]
+                out["rain"] = rain_summary(points, now, cfg["rain_threshold"], cfg["rain_horizon"])
+            elif failed:
+                note("radar", failed)
+
+        async def warn() -> None:
+            try:
+                parts = await asyncio.gather(*(self._fetch(u, as_json=True) for u in warnings_at_urls(lat, lon)))
+                found = {"features": [f for part in parts for f in part.get("features") or []]}
+                out["warnings"] = parse_warnings(found, now)
+                out["warning_level"] = max_level(out["warnings"])
+            except Exception as err:  # noqa: BLE001
+                note("warnings", err)
+
+        # Radarwerte und Warnungen des DWD gelten nur für Deutschland.
+        await asyncio.gather(forecast(), *((radar(), warn()) if place["country"] == "DE" else ()))
+        return out
 
     # ------------------------------------------------------------------ Warnungen
 
@@ -329,7 +410,7 @@ class WeatherCenter:
         keys = (
             "weather_entity", "latitude", "longitude", "radar_layer", "nowcast", "rain_horizon",
             "rain_threshold", "value_scale", "warncell_id", "warn_min_level", "notify",
-            "notify_warnings", "notify_rain", "map_zoom",
+            "notify_warnings", "notify_rain", "map_zoom", "places",
         )
         self._write_options({k: patch[k] for k in keys if k in patch})
         self.hass.async_create_task(self.async_refresh(force=True))
