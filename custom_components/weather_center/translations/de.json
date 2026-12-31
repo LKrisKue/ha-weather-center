@@ -32,6 +32,11 @@
       "warning_active": {
         "name": "Warnung aktiv"
       }
+    },
+    "weather": {
+      "home": {
+        "name": "Zuhause"
+      }
     }
   },
   "services": {

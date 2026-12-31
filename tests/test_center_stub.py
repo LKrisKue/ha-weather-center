@@ -428,3 +428,20 @@ def test_place_abroad_and_failures():
         assert "warnings" in (await c.async_place("50.0,9.177"))["errors"]
 
     run(go())
+
+
+def test_home_can_use_open_meteo():
+    hass, entry, session, c = make({"weather_entity": "open_meteo"})
+
+    async def go():
+        session.add("api.open-meteo.com", METEO)
+        await c.async_refresh(force=True)
+        assert c.weather["temperature"] == 7.1 and c.weather["name"] == "Zuhause" and "weather" not in c.errors
+        assert len(c.hourly) == 3 and len(c.daily) == 2
+        assert any("latitude=52.400&longitude=13.600" in u for u in session.calls)
+        assert c.rain["minutes_to_rain"] == 20  # Radar weiter direkt vom DWD
+        session.add("api.open-meteo.com", "weg", status=500)
+        await c.async_refresh(force=True)
+        assert "weather" in c.errors and c.weather["temperature"] == 7.1 and c.hourly  # alte Werte bleiben
+
+    run(go())

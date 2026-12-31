@@ -32,6 +32,11 @@
       "warning_active": {
         "name": "Warning active"
       }
+    },
+    "weather": {
+      "home": {
+        "name": "Home"
+      }
     }
   },
   "services": {

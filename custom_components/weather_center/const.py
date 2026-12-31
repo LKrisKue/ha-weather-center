@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "weather_center"
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 
 STORAGE_VERSION = 1
 ENTITY_PREFIX = "weather_center"
@@ -15,6 +15,7 @@ WARN_TYPE = "dwd:Warnungen_Gemeinden"
 LAYER_WMS_URL = "https://maps.dwd.de/geoserver/dwd/{layer}/wms"  # Angaben zu nur einer Ebene
 
 # Weitere Orte (nicht kommerziell frei, ohne Schlüssel, CC BY 4.0: open-meteo.com)
+OPEN_METEO = "open_meteo"  # Wert von weather_entity: Zuhause ebenfalls über Open-Meteo
 METEO_URL = "https://api.open-meteo.com/v1/forecast"
 GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 PLACE_EVERY = 600

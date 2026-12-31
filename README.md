@@ -6,7 +6,7 @@ Home-Assistant-Integration mit eigenem Menüpunkt **Wetter**: Wetter und Vorhers
 
 | Was | Quelle |
 | --- | --- |
-| Aktuelles Wetter, stündliche und tägliche Vorhersage | eine Wetterentität in Home Assistant (z. B. `weather.berlin_brandenburg` aus der DWD-Integration); im Panel frei wählbar |
+| Aktuelles Wetter, stündliche und tägliche Vorhersage | wählbar: Open-Meteo oder eine Wetterentität in Home Assistant (z. B. `weather.berlin_brandenburg` aus der DWD-Integration); im Panel frei wählbar |
 | Weitere Orte (Vorhersage und Ortssuche) | [Open-Meteo](https://open-meteo.com/), ohne Schlüssel, nur für nicht kommerzielle Nutzung, CC BY 4.0 |
 | Radarkarte | DWD-GeoServer (WMS) auf der amtlichen Karte basemap.de (ohne Schlüssel), im Panel umschaltbar auf Windy |
 | „Regen in x Minuten“ | Radarwert am eigenen Standort (WMS GetFeatureInfo) für jetzt und die nächsten zwei Stunden |
@@ -29,6 +29,7 @@ Quelle der DWD-Daten: Deutscher Wetterdienst, Nutzungsbedingungen siehe <https:/
 
 | Entität | Bedeutung |
 | --- | --- |
+| `weather.weather_center_home` | Wetter fürs Zuhause mit stündlicher und täglicher Vorhersage, für Dashboards und Automationen |
 | `sensor.weather_center_rain_now` | Regen am Standort in mm/h (Attribut `forecast` mit der Vorschau) |
 | `sensor.weather_center_minutes_to_rain` | Minuten bis zum Regen; leer, wenn keiner kommt oder es schon regnet |
 | `sensor.weather_center_warning_level` | höchste aktive Warnstufe 0–4 |

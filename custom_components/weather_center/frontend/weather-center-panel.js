@@ -1645,7 +1645,7 @@ svg.leaflet-image-layer.leaflet-interactive path {\r
       ${this.currentCard(r)} ${r.warnings.length?this.warningsCard(r):w} ${this.hoursCard(r)} ${this.daysCard(r)}
       ${r.series.some(l=>l.mmh>0)||r.errors.radar?this.rainCard(r):w}
       ${r.warnings.length||!this.inGermany(r)||r.errors.warnings?w:this.warningsCard(r)} ${this.errorsCard(r)}
-      ${r.place?y`<span class="small"
+      ${r.place||r.settings.weather_entity==="open_meteo"?y`<span class="small"
             >Vorhersage: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (CC BY 4.0).
             ${this.inGermany(r)?"Radar und Warnungen: Deutscher Wetterdienst.":"Radarwert und amtliche Warnungen gibt es nur für Orte in Deutschland."}</span
           >`:w}
@@ -1787,15 +1787,16 @@ svg.leaflet-image-layer.leaflet-interactive path {\r
       <dl>
         ${S.filter(([,R])=>R).map(([R,K])=>y`<div><dt>${R}</dt><dd>${K}</dd></div>`)}
       </dl>
-    </details>`}settingsView(r){let l=r.settings,u=Object.keys(this.hass?.states??{}).filter(d=>d.startsWith("weather.")).sort(),p=r.layers.some(d=>ie(d.name)===ie(l.radar_layer));return y`<div class="stack">
+    </details>`}settingsView(r){let l=r.settings,u=Object.keys(this.hass?.states??{}).filter(d=>d.startsWith("weather.")&&d!=="weather.weather_center_home").sort(),p=r.layers.some(d=>ie(d.name)===ie(l.radar_layer));return y`<div class="stack">
       ${this.placesCard(l)}
       <section class="card">
         <h2>Zuhause</h2>
         <div class="grid2">
           <label class="field"
-            >Wetterentität
+            >Quelle für Wetter und Vorhersage
             <select @change=${d=>{this.save({weather_entity:d.target.value})}}>
               <option value="" ?selected=${!l.weather_entity}>– keine –</option>
+              <option value="open_meteo" ?selected=${l.weather_entity==="open_meteo"}>Open-Meteo (genau für deinen Standort)</option>
               ${u.map(d=>y`<option value=${d} ?selected=${d===l.weather_entity}>${this.hass?.states[d]?.attributes.friendly_name??d} (${d})</option>`)}
             </select></label
           >

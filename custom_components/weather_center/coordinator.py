@@ -19,11 +19,13 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     CAPS_EVERY,
+    ENTITY_PREFIX,
     DOMAIN,
     EVENT_UPDATED,
     CAPS_TIMEOUT,
     HTTP_TIMEOUT,
     LAYER_WMS_URL,
+    OPEN_METEO,
     PLACE_EVERY,
     LEVEL_LABEL,
     NOWCAST_MAX_MIN,
@@ -184,6 +186,25 @@ class WeatherCenter:
         if not entity:
             self.weather, self.hourly, self.daily = {}, [], []
             self.errors["weather"] = "Keine Wetterentität gewählt"
+            return
+        if entity == OPEN_METEO:
+            cfg = self.settings
+            try:
+                data = parse_meteo(
+                    await self._fetch(meteo_url(cfg["latitude"], cfg["longitude"]), as_json=True), dt_util.now()
+                )
+            except Exception as err:  # noqa: BLE001 - die letzten Werte bleiben stehen
+                self._fail("weather", err)
+                self._due["weather"] = dt_util.now().timestamp() + 120
+                return
+            self.weather = {**data["weather"], "name": "Zuhause"}
+            self.hourly, self.daily = data["hourly"], data["daily"]
+            for key in ("forecast_hourly", "forecast_daily"):
+                self.errors.pop(key, None)
+            self._ok("weather")
+            return
+        if entity == f"weather.{ENTITY_PREFIX}_home":
+            self.errors["weather"] = "Die eigene Entität kann nicht ihre Quelle sein"
             return
         state = self.hass.states.get(entity)
         if state is None or state.state in ("unavailable", "unknown"):

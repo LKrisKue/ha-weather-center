@@ -8,7 +8,7 @@ import voluptuous as vol
 
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 
-from .const import CONF_WEATHER, DOMAIN
+from .const import CONF_WEATHER, DOMAIN, OPEN_METEO
 
 
 class WeatherCenterConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -20,6 +20,6 @@ class WeatherCenterConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             # Die erste Wetterentität wird gleich vorgewählt, damit das Panel sofort etwas zeigt.
             states = self.hass.states.async_all("weather")
-            options = {CONF_WEATHER: states[0].entity_id} if states else {}
+            options = {CONF_WEATHER: states[0].entity_id} if states else {CONF_WEATHER: OPEN_METEO}
             return self.async_create_entry(title="Wetter", data={}, options=options)
         return self.async_show_form(step_id="user", data_schema=vol.Schema({}))

@@ -349,7 +349,7 @@ _DAILY = {
 _CURRENT = {
     "temperature_2m": "temperature", "apparent_temperature": "apparent_temperature",
     "relative_humidity_2m": "humidity", "wind_speed_10m": "wind_speed", "wind_direction_10m": "wind_bearing",
-    "pressure_msl": "pressure",
+    "wind_gusts_10m": "wind_gust_speed", "pressure_msl": "pressure", "cloud_cover": "cloud_coverage",
 }
 
 

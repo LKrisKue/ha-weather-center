@@ -18,7 +18,7 @@ from .websocket import async_register_websocket
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = ["binary_sensor", "sensor"]
+PLATFORMS = ["binary_sensor", "sensor", "weather"]
 
 type WeatherConfigEntry = ConfigEntry[WeatherCenter]
 

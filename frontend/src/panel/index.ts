@@ -333,7 +333,7 @@ export class WeatherCenterPanel extends LitElement {
       ${this.currentCard(d)} ${d.warnings.length ? this.warningsCard(d) : nothing} ${this.hoursCard(d)} ${this.daysCard(d)}
       ${d.series.some((p) => p.mmh > 0) || d.errors["radar"] ? this.rainCard(d) : nothing}
       ${d.warnings.length || !this.inGermany(d) || d.errors["warnings"] ? nothing : this.warningsCard(d)} ${this.errorsCard(d)}
-      ${d.place
+      ${d.place || d.settings.weather_entity === "open_meteo"
         ? html`<span class="small"
             >Vorhersage: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (CC BY 4.0).
             ${this.inGermany(d) ? "Radar und Warnungen: Deutscher Wetterdienst." : "Radarwert und amtliche Warnungen gibt es nur für Orte in Deutschland."}</span
@@ -641,7 +641,7 @@ export class WeatherCenterPanel extends LitElement {
 
   private settingsView(d: Snapshot): TemplateResult {
     const s = d.settings;
-    const entities = Object.keys(this.hass?.states ?? {}).filter((k) => k.startsWith("weather.")).sort();
+    const entities = Object.keys(this.hass?.states ?? {}).filter((k) => k.startsWith("weather.") && k !== "weather.weather_center_home").sort();
     const layerKnown = d.layers.some((l) => bare(l.name) === bare(s.radar_layer));
     return html`<div class="stack">
       ${this.placesCard(s)}
@@ -649,9 +649,10 @@ export class WeatherCenterPanel extends LitElement {
         <h2>Zuhause</h2>
         <div class="grid2">
           <label class="field"
-            >Wetterentität
+            >Quelle für Wetter und Vorhersage
             <select @change=${(e: Event) => void this.save({ weather_entity: (e.target as HTMLSelectElement).value })}>
               <option value="" ?selected=${!s.weather_entity}>– keine –</option>
+              <option value="open_meteo" ?selected=${s.weather_entity === "open_meteo"}>Open-Meteo (genau für deinen Standort)</option>
               ${entities.map((id) => html`<option value=${id} ?selected=${id === s.weather_entity}>${(this.hass?.states[id]?.attributes["friendly_name"] as string) ?? id} (${id})</option>`)}
             </select></label
           >
