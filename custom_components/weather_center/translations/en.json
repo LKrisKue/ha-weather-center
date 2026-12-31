@@ -1,0 +1,43 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Weather",
+        "description": "Shows weather and forecast from a Home Assistant weather entity plus rain radar, rain-in-minutes and severe weather warnings from the German Weather Service. Everything else is set afterwards in the Weather sidebar item."
+      }
+    },
+    "abort": {
+      "already_configured": "Weather is already set up."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "rain_now": {
+        "name": "Rain now"
+      },
+      "minutes_to_rain": {
+        "name": "Minutes to rain"
+      },
+      "warning_level": {
+        "name": "Warning level"
+      },
+      "warning_count": {
+        "name": "Active warnings"
+      }
+    },
+    "binary_sensor": {
+      "rain_expected": {
+        "name": "Rain expected"
+      },
+      "warning_active": {
+        "name": "Warning active"
+      }
+    }
+  },
+  "services": {
+    "refresh": {
+      "name": "Refresh",
+      "description": "Fetches weather, radar and warnings right now."
+    }
+  }
+}

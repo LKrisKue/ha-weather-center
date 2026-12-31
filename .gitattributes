@@ -1,0 +1,2 @@
+* text=auto eol=lf
+custom_components/weather_center/frontend/*.js -diff

@@ -1,0 +1,322 @@
+"""Koordinator mit Home-Assistant-Attrappen: Wetter, Radar, Warnungen, Hinweise."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+from conftest import install
+
+UTC = timezone.utc
+CLOCK = {"now": datetime(2026, 12, 31, 12, 0, tzinfo=UTC), "session": None}
+install(CLOCK)
+
+from wc.coordinator import WeatherCenter  # noqa: E402
+
+
+class Resp:
+    def __init__(self, body, status=200):
+        self.body, self.status = body, status
+
+    def raise_for_status(self):
+        if self.status >= 400:
+            raise RuntimeError(f"HTTP {self.status}")
+
+    async def text(self):
+        return self.body if isinstance(self.body, str) else json.dumps(self.body)
+
+
+class Session:
+    """Antwortet je nach Teil der Adresse; protokolliert alle Abrufe."""
+
+    def __init__(self):
+        self.routes = []  # (Teilstring, Antwort oder Funktion)
+        self.calls = []
+
+    def add(self, part, body, status=200):
+        self.routes.append((part, body, status))
+
+    async def get(self, url, headers=None):
+        self.calls.append(url)
+        for part, body, status in reversed(self.routes):  # zuletzt Hinzugefügtes gewinnt
+            if part in url:
+                return Resp(body(url) if callable(body) else body, status)
+        return Resp("nicht gefunden", 404)
+
+
+CAPS = """<WMS_Capabilities xmlns="http://www.opengis.net/wms"><Capability><Layer>
+<Layer><Name>dwd:Niederschlagsradar</Name><Title>Radar</Title>
+<Dimension name="time">2026-12-31T11:00:00.000Z/2026-12-31T14:00:00.000Z/PT5M</Dimension></Layer></Layer></Capability></WMS_Capabilities>"""
+
+
+def value_for(url):
+    """Trocken bis 12:20, danach Regen – je nach TIME in der Adresse."""
+    import re
+    from urllib.parse import unquote
+
+    m = re.search(r"time=([^&]+)", url)
+    minute = 0
+    if m:
+        d = datetime.fromisoformat(unquote(m.group(1)).replace("Z", "+00:00"))
+        minute = int((d - datetime(2026, 12, 31, 12, 0, tzinfo=UTC)).total_seconds() // 60)
+    v = 0.0 if minute < 20 else 1.5
+    return {"features": [{"properties": {"GRAY_INDEX": v}}]}
+
+
+class Services:
+    def __init__(self):
+        self.calls = []
+        self.have = {("notification_center", "send")}
+        self.forecast_fail = False
+
+    def has_service(self, d, s):
+        return (d, s) in self.have
+
+    async def async_call(self, domain, service, data, blocking=False, target=None, return_response=False):
+        if (domain, service) == ("weather", "get_forecasts"):
+            if self.forecast_fail:
+                raise RuntimeError("nicht unterstützt")
+            return {"weather.berlin": {"forecast": [{"datetime": "x", "temperature": 3, "condition": "rainy"}] * 3}}
+        self.calls.append((domain, service, data))
+
+
+class Hass:
+    def __init__(self):
+        self.config = SimpleNamespace(latitude=52.4, longitude=13.6)
+        self.states = SimpleNamespace(get=self._state)
+        self.services = Services()
+        self.bus = SimpleNamespace(async_fire=lambda n: None)
+        self.config_entries = SimpleNamespace(async_update_entry=self._update)
+        self.tasks = []
+        self.entity = SimpleNamespace(
+            state="rainy", attributes={"friendly_name": "Berlin", "temperature": 3.0, "humidity": 90, "junk": 1}
+        )
+
+    def _state(self, eid):
+        return self.entity if eid == "weather.berlin" else None
+
+    def _update(self, entry, options=None):
+        entry.options = options
+
+    def async_create_task(self, coro):
+        self.tasks.append(coro)
+
+    async def settle(self):
+        while self.tasks:
+            await self.tasks.pop(0)
+
+
+def make(options=None):
+    session = Session()
+    session.add("GetCapabilities", CAPS)
+    session.add("GetFeatureInfo", value_for)
+    session.add("request=GetFeature&", {"features": []})
+    CLOCK["session"] = session
+    CLOCK["now"] = datetime(2026, 12, 31, 12, 0, tzinfo=UTC)
+    hass = Hass()
+    entry = SimpleNamespace(options={"weather_entity": "weather.berlin", "warncell_id": "811000000", **(options or {})},
+                            entry_id="e1")
+    return hass, entry, session, WeatherCenter(hass, entry)
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def test_weather_and_forecasts():
+    hass, entry, session, c = make()
+
+    async def go():
+        await c.async_refresh(force=True)
+        assert c.weather["condition"] == "rainy" and c.weather["temperature"] == 3.0 and "junk" not in c.weather
+        assert len(c.hourly) == 3 and len(c.daily) == 3
+        assert "weather" not in c.errors
+
+    run(go())
+
+
+def test_forecast_failure_is_not_fatal():
+    hass, entry, session, c = make()
+    hass.services.forecast_fail = True
+
+    async def go():
+        await c.async_refresh(force=True)
+        assert c.weather and c.hourly == [] and "forecast_hourly" in c.errors
+
+    run(go())
+
+
+def test_no_entity_and_unavailable_entity():
+    hass, entry, session, c = make({"weather_entity": ""})
+
+    async def go():
+        await c.async_refresh(force=True)
+        assert c.errors["weather"] and c.weather == {}
+        entry.options = {"weather_entity": "weather.berlin"}
+        hass.entity.state = "unavailable"
+        await c.async_refresh(force=True)
+        assert "nicht verfügbar" in c.errors["weather"]
+
+    run(go())
+
+
+def test_radar_nowcast_finds_rain_in_20_minutes():
+    hass, entry, session, c = make()
+
+    async def go():
+        await c.async_refresh(force=True)
+        assert c.layers and c.layers[0]["name"] == "dwd:Niederschlagsradar"
+        r = c.rain
+        assert not r["raining"] and r["minutes_to_rain"] == 20 and r["expected"]
+        assert c.series[0]["mmh"] == 0.0 and c.series[-1]["mmh"] == 1.5
+        info = [u for u in session.calls if "GetFeatureInfo" in u]
+        assert 3 <= len(info) <= 14  # Raster statt jedem Fünf-Minuten-Schritt
+        assert c.radar_times and c.radar_times[0] >= "2026-12-31T10:30"
+        assert c.as_dict()["radar"]["layer"] == "dwd:Niederschlagsradar"
+
+    run(go())
+
+
+def test_radar_without_nowcast_asks_once():
+    hass, entry, session, c = make({"nowcast": False})
+
+    async def go():
+        await c.async_refresh(force=True)
+        assert len([u for u in session.calls if "GetFeatureInfo" in u]) == 1
+        assert not c.rain["has_forecast"]
+
+    run(go())
+
+
+def test_radar_scale_and_unknown_times():
+    hass, entry, session, c = make({"value_scale": 0.5})
+    session.routes = [r for r in session.routes if r[0] != "GetCapabilities"]
+    session.add("GetCapabilities", "kaputt")
+    session.routes = [r for r in session.routes if r[0] != "GetFeatureInfo"]
+    session.add("GetFeatureInfo", {"features": [{"properties": {"GRAY_INDEX": 4}}]})
+
+    async def go():
+        await c.async_refresh(force=True)
+        assert c.rain["mmh"] == 2.0  # 4 × 0,5, einmal ohne TIME gefragt
+        assert len([u for u in session.calls if "GetFeatureInfo" in u]) == 1
+        assert "time=" not in [u for u in session.calls if "GetFeatureInfo" in u][0]
+
+    run(go())
+
+
+def test_radar_http_error_is_recorded():
+    hass, entry, session, c = make()
+    session.routes = [r for r in session.routes if r[0] != "GetFeatureInfo"]
+    session.add("GetFeatureInfo", "Fehler", status=503)
+
+    async def go():
+        await c.async_refresh(force=True)
+        assert "radar" in c.errors and c.rain == {}
+
+    run(go())
+
+
+WARN = {"features": [
+    {"properties": {"IDENTIFIER": "w1", "EVENT": "STURM", "SEVERITY": "Severe", "HEADLINE": "Amtliche UNWETTERWARNUNG vor STURM",
+                    "ONSET": "2026-12-31T10:00:00Z", "EXPIRES": "2026-12-31T20:00:00Z"}},
+    {"properties": {"IDENTIFIER": "w2", "EVENT": "FROST", "SEVERITY": "Minor", "HEADLINE": "Frost",
+                    "ONSET": "2026-12-31T10:00:00Z", "EXPIRES": "2026-12-31T20:00:00Z"}},
+]}
+
+
+def test_warnings_notify_once_and_only_from_min_level():
+    hass, entry, session, c = make()
+    session.routes = [r for r in session.routes if r[0] != "GetFeature&"]
+    session.add("request=GetFeature&", WARN)
+
+    async def go():
+        await c.async_refresh(force=True)
+        assert [w["id"] for w in c.warnings] == ["w1", "w2"] and c.summary()["level"] == 3
+        sent = [x for x in hass.services.calls if x[0] == "notification_center"]
+        assert len(sent) == 1 and sent[0][2]["urgent"] is True and sent[0][2]["category"] == "weather"
+        assert "STURM" in sent[0][2]["message"]
+        await c.async_refresh(force=True)
+        assert len([x for x in hass.services.calls if x[0] == "notification_center"]) == 1  # nicht noch einmal
+        # Warnung läuft ab -> wird vergessen, kommt sie wieder, gibt es einen neuen Hinweis
+        session.routes = [r for r in session.routes if r[0] != "request=GetFeature&"]
+        session.add("request=GetFeature&", {"features": []})
+        await c.async_refresh(force=True)
+        assert c.notified == {}
+
+    run(go())
+
+
+def test_no_warncell_and_notify_off():
+    hass, entry, session, c = make({"warncell_id": ""})
+
+    async def go():
+        await c.async_refresh(force=True)
+        assert "Warnzelle" in c.errors["warnings"] and c.warnings == []
+        entry.options = {"weather_entity": "weather.berlin", "warncell_id": "811000000", "notify": False}
+        session.add("request=GetFeature&", WARN)
+        await c.async_refresh(force=True)
+        assert c.warnings and not hass.services.calls
+
+    run(go())
+
+
+def test_rain_notice_is_opt_in_and_fires_once():
+    hass, entry, session, c = make({"notify_rain": True})
+
+    async def go():
+        await c.async_refresh(force=True)
+        sent = [x for x in hass.services.calls if x[0] == "notification_center" and x[2]["tag"] == "wc_rain"]
+        assert len(sent) == 1 and "20 Minuten" in sent[0][2]["message"]
+        await c.async_refresh(force=True)
+        assert len([x for x in hass.services.calls if x[2].get("tag") == "wc_rain"]) == 1
+
+    run(go())
+
+
+def test_fallback_to_persistent_notification():
+    hass, entry, session, c = make()
+    hass.services.have.clear()
+    session.add("request=GetFeature&", WARN)
+
+    async def go():
+        await c.async_refresh(force=True)
+        assert hass.services.calls[0][:2] == ("persistent_notification", "create")
+
+    run(go())
+
+
+def test_save_settings_filters_keys_and_refreshes():
+    hass, entry, session, c = make()
+
+    async def go():
+        c.save_settings({"rain_horizon": 90, "evil": 1, "warncell_id": "811000000"})
+        assert entry.options["rain_horizon"] == 90 and "evil" not in entry.options
+        await hass.settle()
+        assert c.rain  # frisch geladen
+
+    run(go())
+
+
+def test_find_warncell_and_short_query():
+    hass, entry, session, c = make()
+    session.add("propertyName=WARNCELLID", {"features": [{"properties": {"WARNCELLID": 811000000, "NAME": "Berlin-Köpenick"}}]})
+
+    async def go():
+        assert await c.async_find_warncell("ab") == []
+        assert await c.async_find_warncell("Köpenick") == [{"id": "811000000", "name": "Berlin-Köpenick"}]
+
+    run(go())
+
+
+def test_refresh_respects_intervals():
+    hass, entry, session, c = make()
+
+    async def go():
+        await c.async_refresh(force=True)
+        n = len(session.calls)
+        await c.async_refresh()  # nichts fällig
+        assert len(session.calls) == n
+
+    run(go())

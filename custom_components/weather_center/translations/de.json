@@ -1,0 +1,43 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Wetter",
+        "description": "Zeigt Wetter und Prognose aus einer Wetterentität in Home Assistant, dazu Regenradar, „Regen in x Minuten“ und Unwetterwarnungen vom Deutschen Wetterdienst. Alles Weitere stellst du danach im Menüpunkt „Wetter“ ein."
+      }
+    },
+    "abort": {
+      "already_configured": "Wetter ist schon eingerichtet."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "rain_now": {
+        "name": "Regen jetzt"
+      },
+      "minutes_to_rain": {
+        "name": "Minuten bis Regen"
+      },
+      "warning_level": {
+        "name": "Warnstufe"
+      },
+      "warning_count": {
+        "name": "Aktive Warnungen"
+      }
+    },
+    "binary_sensor": {
+      "rain_expected": {
+        "name": "Regen erwartet"
+      },
+      "warning_active": {
+        "name": "Warnung aktiv"
+      }
+    }
+  },
+  "services": {
+    "refresh": {
+      "name": "Aktualisieren",
+      "description": "Holt Wetter, Radar und Warnungen sofort neu."
+    }
+  }
+}

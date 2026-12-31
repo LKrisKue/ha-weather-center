@@ -1,0 +1,170 @@
+import type { ForecastItem, Warning } from "./types.ts";
+
+export const CONDITION_LABEL: Record<string, string> = {
+  "clear-night": "klar",
+  cloudy: "bewölkt",
+  exceptional: "außergewöhnlich",
+  fog: "Nebel",
+  hail: "Hagel",
+  lightning: "Gewitter",
+  "lightning-rainy": "Gewitter mit Regen",
+  partlycloudy: "teils bewölkt",
+  pouring: "Starkregen",
+  rainy: "Regen",
+  snowy: "Schnee",
+  "snowy-rainy": "Schneeregen",
+  sunny: "sonnig",
+  windy: "windig",
+  "windy-variant": "windig, bewölkt",
+};
+
+export const CONDITION_ICON: Record<string, string> = {
+  "clear-night": "mdi:weather-night",
+  cloudy: "mdi:weather-cloudy",
+  exceptional: "mdi:alert-circle-outline",
+  fog: "mdi:weather-fog",
+  hail: "mdi:weather-hail",
+  lightning: "mdi:weather-lightning",
+  "lightning-rainy": "mdi:weather-lightning-rainy",
+  partlycloudy: "mdi:weather-partly-cloudy",
+  pouring: "mdi:weather-pouring",
+  rainy: "mdi:weather-rainy",
+  snowy: "mdi:weather-snowy",
+  "snowy-rainy": "mdi:weather-snowy-rainy",
+  sunny: "mdi:weather-sunny",
+  windy: "mdi:weather-windy",
+  "windy-variant": "mdi:weather-windy-variant",
+};
+
+export const conditionLabel = (c?: string): string => (c ? (CONDITION_LABEL[c] ?? c) : "–");
+export const conditionIcon = (c?: string): string => (c ? (CONDITION_ICON[c] ?? "mdi:weather-cloudy") : "mdi:weather-cloudy");
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+export function formatTemp(v: number | null | undefined, unit = "°C"): string {
+  return v === null || v === undefined || Number.isNaN(v) ? "–" : `${Math.round(v)}${unit === "°C" ? "°" : ` ${unit}`}`;
+}
+
+/** „in 20 Min.“, „in 1 Std. 10 Min.“, „jetzt“. */
+export function formatMinutes(m: number | null | undefined): string {
+  if (m === null || m === undefined) return "";
+  if (m <= 0) return "jetzt";
+  if (m < 60) return `in ${m} Min.`;
+  const h = Math.floor(m / 60);
+  const r = m % 60;
+  return r ? `in ${h} Std. ${r} Min.` : `in ${h} Std.`;
+}
+
+/** Die Hauptaussage zum Regen als Satz. */
+export function rainHeadline(r: { raining?: boolean; minutes_to_rain?: number | null; minutes_to_dry?: number | null; label?: string; has_forecast?: boolean; mmh?: number | null }, horizon: number): string {
+  if (r.mmh === null || r.mmh === undefined) return "Keine Radardaten";
+  if (r.raining) {
+    return r.minutes_to_dry !== null && r.minutes_to_dry !== undefined
+      ? `Es regnet, in ${r.minutes_to_dry} Min. wird es trocken`
+      : "Es regnet, vorerst kein Ende in Sicht";
+  }
+  if (r.minutes_to_rain !== null && r.minutes_to_rain !== undefined) return `Regen ${formatMinutes(r.minutes_to_rain)}`;
+  return r.has_forecast ? `Kein Regen in den nächsten ${horizon >= 120 ? 2 : 1} Std.` : "Trocken (keine Vorschau verfügbar)";
+}
+
+export const LEVEL_NAME: Record<number, string> = {
+  0: "keine Warnung",
+  1: "Wetterwarnung",
+  2: "Markante Warnung",
+  3: "Unwetterwarnung",
+  4: "Extreme Unwetterwarnung",
+};
+
+export function levelTone(level: number): "muted" | "wait" | "bad" | "ok" {
+  if (level >= 3) return "bad";
+  if (level === 2) return "wait";
+  if (level === 1) return "muted";
+  return "ok";
+}
+
+export function sortWarnings(ws: Warning[]): Warning[] {
+  return [...ws].sort((a, b) => b.level - a.level || Number(b.active) - Number(a.active));
+}
+
+export function formatHour(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+const DAYS = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
+
+export function formatDay(iso: string, now: Date = new Date()): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(d) - day(now)) / 86_400_000);
+  if (diff === 0) return "Heute";
+  if (diff === 1) return "Morgen";
+  return `${DAYS[d.getDay()]} ${pad(d.getDate())}.${pad(d.getMonth() + 1)}.`;
+}
+
+export function formatWhen(iso: string | null, now: Date = new Date()): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const time = formatHour(iso);
+  const day = formatDay(iso, now);
+  return day === "Heute" ? `heute ${time}` : day === "Morgen" ? `morgen ${time}` : `${day} ${time}`;
+}
+
+const COMPASS = ["N", "NO", "O", "SO", "S", "SW", "W", "NW"];
+export function windDirection(deg: number | null | undefined): string {
+  if (deg === null || deg === undefined || Number.isNaN(deg)) return "";
+  return COMPASS[Math.round((((deg % 360) + 360) % 360) / 45) % 8]!;
+}
+
+/** Radar-Bilder für die Animation: Zeiten ausdünnen, letzte Messung finden. */
+export interface Frame {
+  iso: string;
+  ms: number;
+  forecast: boolean;
+}
+
+export function buildFrames(times: string[], nowMs: number, stepMin = 10, maxFrames = 20): Frame[] {
+  const all = times.map((iso) => ({ iso, ms: Date.parse(iso) })).filter((f) => !Number.isNaN(f.ms)).sort((a, b) => a.ms - b.ms);
+  if (!all.length) return [];
+  const out: Frame[] = [];
+  let last = -Infinity;
+  for (const f of all) {
+    if (f.ms - last >= stepMin * 60_000 - 1000) {
+      out.push({ ...f, forecast: f.ms > nowMs });
+      last = f.ms;
+    }
+  }
+  return out.slice(-maxFrames);
+}
+
+/** Index des Bildes, das „jetzt“ am nächsten liegt (letzte Messung). */
+export function nowIndex(frames: Frame[]): number {
+  let idx = -1;
+  frames.forEach((f, i) => {
+    if (!f.forecast) idx = i;
+  });
+  return idx < 0 ? 0 : idx;
+}
+
+/** Säulenhöhe für Regen in mm/h (Wurzel-Skala, damit leichter Regen sichtbar bleibt). */
+export function rainBar(mmh: number, maxMmh = 10): number {
+  if (mmh <= 0) return 0;
+  return Math.max(8, Math.round(Math.sqrt(Math.min(mmh, maxMmh) / maxMmh) * 100));
+}
+
+export function precipText(item: ForecastItem): string {
+  const parts: string[] = [];
+  if (item.precipitation_probability !== null && item.precipitation_probability !== undefined)
+    parts.push(`${Math.round(item.precipitation_probability)} %`);
+  if (item.precipitation !== null && item.precipitation !== undefined && item.precipitation > 0)
+    parts.push(`${item.precipitation.toFixed(1)} mm`);
+  return parts.join(" · ");
+}
+
+export function numberOr(raw: string, low: number, high: number, fallback: number): number {
+  const n = Number(raw.replace(",", "."));
+  if (!Number.isFinite(n) || raw.trim() === "") return fallback;
+  return Math.min(high, Math.max(low, n));
+}

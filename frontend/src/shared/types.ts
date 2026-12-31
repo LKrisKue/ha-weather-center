@@ -1,0 +1,91 @@
+export interface Settings {
+  weather_entity: string;
+  latitude: number;
+  longitude: number;
+  radar_layer: string;
+  nowcast: boolean;
+  rain_horizon: number;
+  rain_threshold: number;
+  value_scale: number;
+  warncell_id: string;
+  warn_min_level: number;
+  notify: boolean;
+  notify_warnings: boolean;
+  notify_rain: boolean;
+  map_zoom: number;
+}
+
+export interface Rain {
+  mmh?: number | null;
+  label?: string;
+  raining?: boolean;
+  minutes_to_rain?: number | null;
+  minutes_to_dry?: number | null;
+  expected?: boolean;
+  peak_mmh?: number | null;
+  has_forecast?: boolean;
+}
+
+export interface SeriesPoint {
+  time: string;
+  mmh: number;
+}
+
+export interface Warning {
+  id: string;
+  event: string;
+  headline: string;
+  description: string;
+  instruction: string;
+  level: number;
+  severity: string;
+  onset: string | null;
+  expires: string | null;
+  active: boolean;
+}
+
+export interface ForecastItem {
+  datetime: string;
+  condition?: string;
+  temperature?: number | null;
+  templow?: number | null;
+  precipitation?: number | null;
+  precipitation_probability?: number | null;
+  wind_speed?: number | null;
+}
+
+export interface Layer {
+  name: string;
+  title: string;
+  time: string | null;
+}
+
+export interface Snapshot {
+  version: string;
+  settings: Settings;
+  weather: Record<string, unknown> & { condition?: string; temperature?: number; humidity?: number; name?: string };
+  hourly: ForecastItem[];
+  daily: ForecastItem[];
+  rain: Rain;
+  series: SeriesPoint[];
+  warnings: Warning[];
+  warning_level: number;
+  radar: { layer: string; times: string[]; wms: string; lat: number; lon: number; zoom: number };
+  layers: Layer[];
+  errors: Record<string, string>;
+  updated: Record<string, number>;
+}
+
+export interface HassState {
+  entity_id: string;
+  state: string;
+  attributes: Record<string, unknown>;
+}
+
+export interface Hass {
+  callWS<T>(msg: Record<string, unknown>): Promise<T>;
+  connection: {
+    subscribeEvents(cb: () => void, event: string): Promise<() => void>;
+  };
+  states: Record<string, HassState>;
+}

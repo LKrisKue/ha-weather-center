@@ -1,0 +1,348 @@
+"""Kern des Wetter-Moduls: Wetter und Prognose aus der HA-Wetterentität, Radar und Warnungen vom DWD."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from typing import Any
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
+
+from .const import (
+    CAPS_EVERY,
+    DOMAIN,
+    EVENT_UPDATED,
+    HTTP_TIMEOUT,
+    LEVEL_LABEL,
+    NOWCAST_MAX_MIN,
+    NOWCAST_STEP_MIN,
+    RADAR_EVERY,
+    STORAGE_VERSION,
+    TICK_SECONDS,
+    VERSION,
+    WARN_EVERY,
+    WEATHER_EVERY,
+    WMS_URL,
+)
+from .logic import (
+    feature_info_url,
+    iso_z,
+    max_level,
+    nowcast_times,
+    parse_capabilities,
+    parse_feature_value,
+    parse_time_dimension,
+    parse_warncells,
+    parse_warnings,
+    radar_candidates,
+    rain_summary,
+    settings_from_options,
+    warncell_search_url,
+    warnings_url,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+WEATHER_KEYS = (
+    "temperature", "apparent_temperature", "humidity", "pressure", "wind_speed", "wind_gust_speed",
+    "wind_bearing", "cloud_coverage", "visibility", "uv_index", "dew_point", "temperature_unit",
+    "wind_speed_unit", "pressure_unit", "precipitation_unit", "visibility_unit",
+)
+
+
+class WeatherCenter:
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        self.hass = hass
+        self.entry = entry
+        self._store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
+        self.notified: dict[str, str] = {}
+        self.rain_notified = False
+        self.weather: dict[str, Any] = {}
+        self.hourly: list[dict[str, Any]] = []
+        self.daily: list[dict[str, Any]] = []
+        self.rain: dict[str, Any] = {}
+        self.series: list[dict[str, Any]] = []
+        self.warnings: list[dict[str, Any]] = []
+        self.layers: list[dict[str, Any]] = []
+        self.radar_times: list[str] = []
+        self.errors: dict[str, str] = {}
+        self.updated: dict[str, float] = {}
+        self._due: dict[str, float] = {}
+        self._listeners: list[Callable[[], None]] = []
+        self._unsub: Callable[[], None] | None = None
+        self._lock = asyncio.Lock()
+
+    # ------------------------------------------------------------------ Lebenszyklus
+
+    async def async_start(self) -> None:
+        data = await self._store.async_load() or {}
+        self.notified = {k: str(v) for k, v in data.get("notified", {}).items()}
+        self.rain_notified = bool(data.get("rain_notified", False))
+        await self.async_refresh(force=True)
+        self._unsub = async_track_time_interval(self.hass, self._tick, timedelta(seconds=TICK_SECONDS))
+
+    async def async_stop(self) -> None:
+        if self._unsub:
+            self._unsub()
+            self._unsub = None
+        await self._store.async_save(self._dump())
+
+    def _dump(self) -> dict[str, Any]:
+        return {"notified": self.notified, "rain_notified": self.rain_notified}
+
+    @callback
+    def async_add_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
+        self._listeners.append(listener)
+
+        def remove() -> None:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
+
+        return remove
+
+    @callback
+    def _changed(self) -> None:
+        self._store.async_delay_save(self._dump, 30)
+        for listener in list(self._listeners):
+            listener()
+        self.hass.bus.async_fire(EVENT_UPDATED)
+
+    async def _tick(self, now: datetime | None = None) -> None:
+        await self.async_refresh()
+
+    @property
+    def settings(self) -> dict[str, Any]:
+        return settings_from_options(
+            dict(self.entry.options), self.hass.config.latitude, self.hass.config.longitude
+        )
+
+    def _write_options(self, patch: dict[str, Any]) -> None:
+        self.hass.config_entries.async_update_entry(self.entry, options={**dict(self.entry.options), **patch})
+
+    # ------------------------------------------------------------------ Abruf
+
+    async def _fetch(self, url: str, *, as_json: bool) -> Any:
+        session = async_get_clientsession(self.hass)
+        async with asyncio.timeout(HTTP_TIMEOUT):
+            resp = await session.get(url, headers={"User-Agent": f"HomeAssistant weather_center/{VERSION}"})
+            resp.raise_for_status()
+            return json.loads(await resp.text()) if as_json else await resp.text()
+
+    def _ok(self, key: str) -> None:
+        self.errors.pop(key, None)
+        self.updated[key] = dt_util.now().timestamp()
+
+    def _fail(self, key: str, err: Exception) -> None:
+        self.errors[key] = f"{type(err).__name__}: {err}"[:200]
+        _LOGGER.debug("Abruf %s fehlgeschlagen: %s", key, err)
+
+    def _due_now(self, key: str, every: int, now: float, force: bool) -> bool:
+        if force or now >= self._due.get(key, 0):
+            self._due[key] = now + every
+            return True
+        return False
+
+    async def async_refresh(self, force: bool = False) -> None:
+        async with self._lock:
+            now = dt_util.now().timestamp()
+            if self._due_now("weather", WEATHER_EVERY, now, force):
+                await self._refresh_weather()
+            if self._due_now("caps", CAPS_EVERY, now, force):
+                await self._refresh_caps()
+            if self._due_now("radar", RADAR_EVERY, now, force):
+                await self._refresh_radar()
+            if self._due_now("warnings", WARN_EVERY, now, force):
+                await self._refresh_warnings()
+            self._changed()
+        await self._notify_changes()
+
+    # ------------------------------------------------------------------ Wetter
+
+    async def _refresh_weather(self) -> None:
+        entity = self.settings["weather_entity"]
+        if not entity:
+            self.weather, self.hourly, self.daily = {}, [], []
+            self.errors["weather"] = "Keine Wetterentität gewählt"
+            return
+        state = self.hass.states.get(entity)
+        if state is None or state.state in ("unavailable", "unknown"):
+            self.errors["weather"] = f"{entity} ist nicht verfügbar"
+            return
+        attrs = dict(state.attributes)
+        self.weather = {"entity_id": entity, "condition": state.state, "name": attrs.get("friendly_name", entity)}
+        self.weather.update({k: attrs[k] for k in WEATHER_KEYS if k in attrs})
+        for kind, attr in (("hourly", "hourly"), ("daily", "daily")):
+            try:
+                resp = await self.hass.services.async_call(
+                    "weather", "get_forecasts", {"type": kind}, target={"entity_id": entity},
+                    blocking=True, return_response=True,
+                )
+                items = (resp or {}).get(entity, {}).get("forecast", [])
+                setattr(self, attr, [dict(i) for i in items][: 48 if kind == "hourly" else 10])
+            except Exception as err:  # noqa: BLE001 - nicht jede Entität kann jeden Typ
+                setattr(self, attr, [])
+                self._fail(f"forecast_{kind}", err)
+        self._ok("weather")
+
+    # ------------------------------------------------------------------ Ebenen und Radar
+
+    async def _refresh_caps(self) -> None:
+        try:
+            xml = await self._fetch(f"{WMS_URL}?service=WMS&version=1.3.0&request=GetCapabilities", as_json=False)
+            self.layers = radar_candidates(parse_capabilities(xml))
+            self._ok("caps")
+        except Exception as err:  # noqa: BLE001
+            self._fail("caps", err)
+
+    def _layer_times(self) -> list[datetime]:
+        name = self.settings["radar_layer"]
+        for layer in self.layers:
+            if layer["name"] == name and layer.get("time"):
+                return parse_time_dimension(layer["time"])
+        return []
+
+    async def _refresh_radar(self) -> None:
+        cfg = self.settings
+        now = dt_util.now()
+        times = self._layer_times()
+        self.radar_times = [iso_z(t) for t in times if t >= now - timedelta(minutes=90)
+                            and t <= now + timedelta(minutes=NOWCAST_MAX_MIN)]
+        steps: list[datetime | None]
+        if times and cfg["nowcast"]:
+            steps = list(nowcast_times(times, now, NOWCAST_STEP_MIN, NOWCAST_MAX_MIN))
+        elif times:
+            steps = [t for t in times if t <= now][-1:]
+        else:
+            steps = [None]  # keine Zeitangabe bekannt: einfach den neuesten Stand fragen
+        points: list[tuple[datetime, float]] = []
+        failed = None
+        for when in steps:
+            try:
+                payload = await self._fetch(
+                    feature_info_url(cfg["radar_layer"], cfg["latitude"], cfg["longitude"], when), as_json=True
+                )
+            except Exception as err:  # noqa: BLE001
+                failed = err
+                continue
+            value = parse_feature_value(payload)
+            # „kein Treffer“ heißt bei den Radarebenen meist: kein Niederschlag
+            points.append((when or now, (value or 0.0) * cfg["value_scale"]))
+        if not points:
+            if failed:
+                self._fail("radar", failed)
+            return
+        self.series = [{"time": iso_z(t), "mmh": round(v, 2)} for t, v in points]
+        self.rain = rain_summary(points, now, cfg["rain_threshold"], cfg["rain_horizon"])
+        self._ok("radar")
+
+    # ------------------------------------------------------------------ Warnungen
+
+    async def _refresh_warnings(self) -> None:
+        cell = self.settings["warncell_id"]
+        if not cell:
+            self.warnings = []
+            self.errors["warnings"] = "Keine Warnzelle gewählt"
+            return
+        try:
+            payload = await self._fetch(warnings_url(cell), as_json=True)
+            self.warnings = parse_warnings(payload, dt_util.now())
+            self._ok("warnings")
+        except Exception as err:  # noqa: BLE001
+            self._fail("warnings", err)
+
+    # ------------------------------------------------------------------ Hinweise
+
+    async def _notify_changes(self) -> None:
+        cfg = self.settings
+        if not cfg["notify"]:
+            return
+        if cfg["notify_warnings"]:
+            current = {w["id"]: w for w in self.warnings}
+            for wid, w in current.items():
+                if wid in self.notified or w["level"] < cfg["warn_min_level"]:
+                    continue
+                self.notified[wid] = w["expires"] or ""
+                await self._send(
+                    "weather", LEVEL_LABEL.get(w["level"], "Warnung"), w["headline"] or w["event"],
+                    f"wc_warn_{wid}", urgent=w["level"] >= 3,
+                )
+            # abgelaufene vergessen, damit die Liste klein bleibt
+            self.notified = {k: v for k, v in self.notified.items() if k in current}
+        if cfg["notify_rain"] and self.rain:
+            expected = bool(self.rain.get("expected"))
+            if expected and not self.rain_notified:
+                self.rain_notified = True
+                m = self.rain.get("minutes_to_rain")
+                await self._send("weather", "Regen kommt", f"In etwa {m} Minuten beginnt es zu regnen.", "wc_rain")
+            elif not expected and not self.rain.get("raining"):
+                self.rain_notified = False
+
+    async def _send(self, category: str, title: str, message: str, tag: str, urgent: bool = False) -> None:
+        try:
+            if self.hass.services.has_service("notification_center", "send"):
+                await self.hass.services.async_call(
+                    "notification_center", "send",
+                    {"category": category, "title": title, "message": message, "tag": tag,
+                     "url": "/wetter", "urgent": urgent},
+                    blocking=True,
+                )
+            else:
+                await self.hass.services.async_call(
+                    "persistent_notification", "create",
+                    {"title": title, "message": message, "notification_id": tag}, blocking=True,
+                )
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Hinweis konnte nicht gesendet werden: %s", err)
+
+    # ------------------------------------------------------------------ Befehle aus dem Panel
+
+    def save_settings(self, patch: dict[str, Any]) -> None:
+        keys = (
+            "weather_entity", "latitude", "longitude", "radar_layer", "nowcast", "rain_horizon",
+            "rain_threshold", "value_scale", "warncell_id", "warn_min_level", "notify",
+            "notify_warnings", "notify_rain", "map_zoom",
+        )
+        self._write_options({k: patch[k] for k in keys if k in patch})
+        self.hass.async_create_task(self.async_refresh(force=True))
+
+    async def async_find_warncell(self, query: str) -> list[dict[str, str]]:
+        if len((query or "").strip()) < 3:
+            return []
+        return parse_warncells(await self._fetch(warncell_search_url(query), as_json=True))
+
+    # ------------------------------------------------------------------ Darstellung
+
+    def summary(self) -> dict[str, Any]:
+        active = [w for w in self.warnings if w["active"]]
+        return {
+            "level": max_level(self.warnings),
+            "warning_count": len(active),
+            "rain": self.rain,
+        }
+
+    def as_dict(self) -> dict[str, Any]:
+        cfg = self.settings
+        return {
+            "version": VERSION,
+            "settings": cfg,
+            "weather": self.weather,
+            "hourly": self.hourly,
+            "daily": self.daily,
+            "rain": self.rain,
+            "series": self.series,
+            "warnings": self.warnings,
+            "warning_level": max_level(self.warnings),
+            "radar": {"layer": cfg["radar_layer"], "times": self.radar_times, "wms": WMS_URL,
+                      "lat": cfg["latitude"], "lon": cfg["longitude"], "zoom": cfg["map_zoom"]},
+            "layers": self.layers,
+            "errors": self.errors,
+            "updated": self.updated,
+        }

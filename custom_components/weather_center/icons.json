@@ -1,0 +1,31 @@
+{
+  "entity": {
+    "sensor": {
+      "rain_now": {
+        "default": "mdi:weather-pouring"
+      },
+      "minutes_to_rain": {
+        "default": "mdi:timer-sand"
+      },
+      "warning_level": {
+        "default": "mdi:alert-outline"
+      },
+      "warning_count": {
+        "default": "mdi:alert-circle-outline"
+      }
+    },
+    "binary_sensor": {
+      "rain_expected": {
+        "default": "mdi:weather-rainy"
+      },
+      "warning_active": {
+        "default": "mdi:alert"
+      }
+    }
+  },
+  "services": {
+    "refresh": {
+      "service": "mdi:refresh"
+    }
+  }
+}
