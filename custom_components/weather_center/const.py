@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "weather_center"
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 
 STORAGE_VERSION = 1
 ENTITY_PREFIX = "weather_center"
@@ -12,6 +12,7 @@ ENTITY_PREFIX = "weather_center"
 WMS_URL = "https://maps.dwd.de/geoserver/dwd/wms"
 OWS_URL = "https://maps.dwd.de/geoserver/dwd/ows"
 WARN_TYPE = "dwd:Warnungen_Gemeinden"
+LAYER_WMS_URL = "https://maps.dwd.de/geoserver/dwd/{layer}/wms"  # Angaben zu nur einer Ebene
 DEFAULT_RADAR_LAYER = "dwd:Niederschlagsradar"
 
 # Einstellungen (Optionen)
@@ -49,6 +50,7 @@ CAPS_EVERY = 6 * 3600
 NOWCAST_STEP_MIN = 10
 NOWCAST_MAX_MIN = 120
 HTTP_TIMEOUT = 20
+CAPS_TIMEOUT = 60  # die Gesamtliste des Dienstes ist groß
 
 EVENT_UPDATED = "weather_center_updated"
 STATIC_URL = "/weather_center_static"

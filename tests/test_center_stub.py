@@ -320,3 +320,50 @@ def test_refresh_respects_intervals():
         assert len(session.calls) == n
 
     run(go())
+
+
+def test_layer_name_without_workspace_still_has_times():
+    """Der Dienst nennt die Ebene ohne „dwd:“ – früher blieb die Karte dann leer."""
+    hass, entry, session, c = make()
+    session.add("GetCapabilities", CAPS.replace("dwd:Niederschlagsradar", "Niederschlagsradar"))
+
+    async def go():
+        await c.async_refresh(force=True)
+        assert c.radar_times and c.rain["minutes_to_rain"] == 20
+
+    run(go())
+
+
+def test_times_move_on_without_new_layer_list():
+    hass, entry, session, c = make()
+
+    async def go():
+        await c.async_refresh(force=True)
+        CLOCK["now"] = datetime(2026, 12, 31, 14, 0, tzinfo=UTC)
+        session.add("/Niederschlagsradar/wms", CAPS.replace("T11:00", "T13:00").replace("T14:00", "T16:00"))
+        await c.async_refresh()
+        assert c.radar_times[-1].startswith("2026-12-31T16:00")
+
+    run(go())
+
+
+def test_times_fall_back_to_full_list():
+    hass, entry, session, c = make()
+    session.add("/Niederschlagsradar/wms", "weg", status=404)
+
+    async def go():
+        await c.async_refresh(force=True)
+        assert c.radar_times
+
+    run(go())
+
+
+def test_unknown_layer_is_replaced():
+    hass, entry, session, c = make()
+    session.add("GetCapabilities", CAPS.replace("dwd:Niederschlagsradar", "Radar_rv_product"))
+
+    async def go():
+        await c.async_refresh(force=True)
+        assert c.radar_layer == "Radar_rv_product" and c.radar_times
+
+    run(go())

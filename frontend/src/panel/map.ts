@@ -1,5 +1,7 @@
 import * as L from "leaflet";
 
+import { wmsImageUrl } from "../shared/radar.ts";
+
 export interface MapOptions {
   lat: number;
   lon: number;
@@ -7,24 +9,35 @@ export interface MapOptions {
   wms: string;
   layer: string;
   opacity: number;
+  /** Ein Bild wurde geladen oder ist fehlgeschlagen. */
+  onChange: () => void;
 }
 
-/** Karte mit dem DWD-Radar als Folie. Pro Zeitschritt entsteht erst beim ersten Zeigen eine eigene Ebene. */
+type State = "wait" | "loading" | "ready" | "failed";
+
+interface Entry {
+  state: State;
+  overlay?: L.ImageOverlay;
+}
+
+const PARALLEL = 3;
+
+/** Karte mit dem DWD-Radar. Je Zeitschritt ein einziges Bild, alle vorab geladen: So flackert die Animation nicht. */
 export class RadarMap {
   private map: L.Map;
-  private layers = new Map<string, L.TileLayer.WMS>();
-  private current?: string;
+  private entries = new Map<string, Entry>();
+  private wanted?: string;
+  private visible?: L.ImageOverlay;
   private opacity: number;
+  private timer?: number;
 
   constructor(el: HTMLElement, private opts: MapOptions) {
     this.opacity = opts.opacity;
-    this.map = L.map(el, { zoomControl: true, attributionControl: true, zoomSnap: 0.5 }).setView(
-      [opts.lat, opts.lon],
-      opts.zoom,
-    );
-    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      maxZoom: 12,
-      attribution: "© OpenStreetMap",
+    this.map = L.map(el).setView([opts.lat, opts.lon], opts.zoom);
+    // Wie die Karten in Home Assistant: OpenStreetMap direkt sperrt Seiten ohne Referer, und den sendet HA nicht.
+    L.tileLayer("https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
+      maxZoom: 14,
+      attribution: "© OpenStreetMap, © CARTO",
     }).addTo(this.map);
     L.circleMarker([opts.lat, opts.lon], {
       radius: 7,
@@ -34,6 +47,10 @@ export class RadarMap {
       fillOpacity: 1,
     }).addTo(this.map);
     this.map.attributionControl.addAttribution("Radar: © Deutscher Wetterdienst");
+    this.map.on("moveend resize", () => {
+      window.clearTimeout(this.timer);
+      this.timer = window.setTimeout(() => this.reload(), 300);
+    });
   }
 
   /** Neue Größe übernehmen, wenn der Container erst nach dem Aufbau sichtbar wurde. */
@@ -41,34 +58,84 @@ export class RadarMap {
     this.map.invalidateSize();
   }
 
+  setFrames(isos: string[]): void {
+    this.reload(isos);
+  }
+
   show(iso: string): void {
-    if (iso === this.current) return;
-    let layer = this.layers.get(iso);
-    if (!layer) {
-      layer = L.tileLayer.wms(this.opts.wms, {
-        layers: this.opts.layer,
-        format: "image/png",
-        transparent: true,
-        version: "1.3.0",
-        opacity: 0,
-        // Der Zeitparameter ist keine Standardoption von Leaflet, wird aber 1:1 an den Dienst gereicht.
-        ...({ time: iso } as Record<string, string>),
-      });
-      layer.addTo(this.map);
-      this.layers.set(iso, layer);
-    }
-    if (this.current) this.layers.get(this.current)?.setOpacity(0);
-    layer.setOpacity(this.opacity);
-    this.current = iso;
+    this.wanted = iso;
+    this.reveal();
+    this.pump();
+  }
+
+  state(iso: string): State {
+    return this.entries.get(iso)?.state ?? "wait";
+  }
+
+  count(state: State): number {
+    return [...this.entries.values()].filter((e) => e.state === state).length;
   }
 
   setOpacity(value: number): void {
     this.opacity = value;
-    if (this.current) this.layers.get(this.current)?.setOpacity(value);
+    this.visible?.setOpacity(value);
   }
 
   destroy(): void {
+    window.clearTimeout(this.timer);
+    this.entries.clear();
     this.map.remove();
-    this.layers.clear();
+  }
+
+  /** Alles für den aktuellen Ausschnitt neu laden. Das sichtbare Bild bleibt, bis Ersatz da ist. */
+  private reload(isos: string[] = [...this.entries.keys()]): void {
+    for (const e of this.entries.values()) if (e.overlay && e.overlay !== this.visible) e.overlay.remove();
+    this.entries = new Map(isos.map((iso) => [iso, { state: "wait" }]));
+    this.pump();
+  }
+
+  private pump(): void {
+    let free = PARALLEL - this.count("loading");
+    if (free <= 0) return;
+    const queue = [...this.entries].filter(([, e]) => e.state === "wait");
+    queue.sort(([a], [b]) => Number(b === this.wanted) - Number(a === this.wanted));
+    for (const [iso, entry] of queue) {
+      if (free-- <= 0) break;
+      this.fetch(iso, entry);
+    }
+  }
+
+  private fetch(iso: string, entry: Entry): void {
+    // Etwas Rand mitladen, damit beim Verschieben nicht sofort eine Lücke entsteht.
+    const bounds = this.map.getBounds().pad(0.25);
+    const size = this.map.getSize().multiplyBy(1.5);
+    const sw = L.CRS.EPSG3857.project(bounds.getSouthWest());
+    const ne = L.CRS.EPSG3857.project(bounds.getNorthEast());
+    const box = { west: sw.x, south: sw.y, east: ne.x, north: ne.y };
+    entry.state = "loading";
+    const overlay = L.imageOverlay(wmsImageUrl(this.opts.wms, this.opts.layer, box, size.x, size.y, iso), bounds, { opacity: 0 });
+    entry.overlay = overlay;
+    const done = (state: State) => {
+      if (this.entries.get(iso) !== entry) return; // inzwischen überholt
+      entry.state = state;
+      if (state === "failed") overlay.remove();
+      this.reveal();
+      this.pump();
+      this.opts.onChange();
+    };
+    overlay.on("load", () => done("ready"));
+    overlay.on("error", () => done("failed"));
+    overlay.addTo(this.map);
+  }
+
+  private reveal(): void {
+    const entry = this.wanted === undefined ? undefined : this.entries.get(this.wanted);
+    if (entry?.state !== "ready" || !entry.overlay || entry.overlay === this.visible) return;
+    const old = this.visible;
+    this.visible = entry.overlay;
+    this.visible.setOpacity(this.opacity);
+    if (!old) return;
+    if ([...this.entries.values()].some((e) => e.overlay === old)) old.setOpacity(0);
+    else old.remove();
   }
 }

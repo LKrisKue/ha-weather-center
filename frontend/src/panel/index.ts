@@ -21,12 +21,24 @@ import {
   windDirection,
   type Frame,
 } from "../shared/format.ts";
+import { windyUrl } from "../shared/radar.ts";
 import { baseStyles } from "../shared/styles.ts";
 import type { Hass, Settings, Snapshot } from "../shared/types.ts";
 import { RadarMap } from "./map.ts";
 import { panelStyles } from "./styles.ts";
 
 type Tab = "overview" | "radar" | "forecast" | "settings";
+type Source = "dwd" | "windy";
+
+const SOURCE_KEY = "weather_center_radar_source";
+
+function storedSource(): Source {
+  try {
+    return localStorage.getItem(SOURCE_KEY) === "windy" ? "windy" : "dwd";
+  } catch {
+    return "dwd";
+  }
+}
 
 @customElement("weather-center-panel")
 export class WeatherCenterPanel extends LitElement {
@@ -45,6 +57,7 @@ export class WeatherCenterPanel extends LitElement {
   @state() private cells: { id: string; name: string }[] | null = null;
   @state() private cellQuery = "";
   @state() private busy = false;
+  @state() private source: Source = storedSource();
 
   private unsub?: () => void;
   private toastTimer?: number;
@@ -120,26 +133,33 @@ export class WeatherCenterPanel extends LitElement {
     const el = this.renderRoot.querySelector<HTMLElement>(".map");
     const d = this.data;
     if (this.tab !== "radar" || !el || !d) {
-      if (this.tab !== "radar") this.destroyMap();
+      this.destroyMap();
       return;
     }
     const r = d.radar;
     const key = `${r.layer}|${r.lat}|${r.lon}|${r.zoom}|${r.wms}`;
-    if (!this.map || this.mapKey !== key) {
+    const fresh = !this.map || this.mapKey !== key;
+    if (!this.map || fresh) {
       this.destroyMap();
-      this.map = new RadarMap(el, { lat: r.lat, lon: r.lon, zoom: r.zoom, wms: r.wms, layer: r.layer, opacity: this.opacity / 100 });
+      this.map = new RadarMap(el, { lat: r.lat, lon: r.lon, zoom: r.zoom, wms: r.wms, layer: r.layer, opacity: this.opacity / 100, onChange: () => this.requestUpdate() });
+      this.frames = [];
       this.mapKey = key;
       window.setTimeout(() => this.map?.resize(), 50);
     }
     const next = buildFrames(r.times, Date.now());
     const changed = next.map((f) => f.iso).join() !== this.frames.map((f) => f.iso).join();
     this.frames = next;
-    if (changed) this.frameIndex = Math.min(Math.max(nowIndex(next), 0), Math.max(next.length - 1, 0));
-    const frame = this.frames[this.frameIndex];
-    if (frame) this.map.show(frame.iso);
+    // Ohne Zeitangaben ein einzelnes Bild ohne Zeit: der neueste Stand.
+    if (changed || fresh) this.map.setFrames(next.length ? next.map((f) => f.iso) : [""]);
+    if (changed) {
+      this.frameIndex = Math.min(Math.max(nowIndex(next), 0), Math.max(next.length - 1, 0));
+      this.requestUpdate();
+    }
+    this.map.show(this.frames[this.frameIndex]?.iso ?? "");
   }
 
   private destroyMap(): void {
+    if (!this.map) return;
     this.map?.destroy();
     this.map = undefined;
     this.mapKey = "";
@@ -150,8 +170,15 @@ export class WeatherCenterPanel extends LitElement {
     if (this.playing) return this.stop();
     this.playing = true;
     this.timer = window.setInterval(() => {
-      if (!this.frames.length) return;
-      this.frameIndex = (this.frameIndex + 1) % this.frames.length;
+      // Nur fertige Bilder zeigen: auf ladende warten, fehlende überspringen.
+      const n = this.frames.length;
+      for (let step = 1; step < n; step++) {
+        const i = (this.frameIndex + step) % n;
+        const state = this.map?.state(this.frames[i]!.iso);
+        if (state === "failed") continue;
+        if (state === "ready") this.frameIndex = i;
+        return;
+      }
     }, 700);
   }
 
@@ -168,6 +195,9 @@ export class WeatherCenterPanel extends LitElement {
     return html`
       <div class="page">
         <header>
+          ${this.narrow || this.hass?.dockedSidebar === "always_hidden"
+            ? html`<button class="menu" aria-label="Menü öffnen" @click=${() => this.toggleMenu()}><ha-icon icon="mdi:menu"></ha-icon></button>`
+            : nothing}
           <div class="titles">
             <h1>Wetter</h1>
             <span class="sub">Vorhersage, Regenradar und Warnungen. Radar und Warnungen: Deutscher Wetterdienst.</span>
@@ -184,6 +214,25 @@ export class WeatherCenterPanel extends LitElement {
       </div>
       ${this.toast ? html`<div class="toast" role="status">${this.toast}</div>` : nothing}
     `;
+  }
+
+  private toggleMenu(): void {
+    this.dispatchEvent(new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true }));
+  }
+
+  private pickSource(source: Source): void {
+    this.source = source;
+    try {
+      localStorage.setItem(SOURCE_KEY, source);
+    } catch {
+      // dann gilt die Wahl nur bis zum Neuladen
+    }
+  }
+
+  private sourceTabs(): TemplateResult {
+    const b = (id: Source, label: string) =>
+      html`<button role="tab" aria-selected=${this.source === id} @click=${() => this.pickSource(id)}>${label}</button>`;
+    return html`<nav class="tabs" role="tablist" aria-label="Radarquelle">${b("dwd", "DWD")}${b("windy", "Windy")}</nav>`;
   }
 
   private tabButton(id: Tab, label: string): TemplateResult {
@@ -305,14 +354,28 @@ export class WeatherCenterPanel extends LitElement {
   // ------------------------------------------------------------------ Radar
 
   private radarView(d: Snapshot): TemplateResult {
+    if (this.source === "windy") {
+      return html`<section class="card">
+        ${this.sourceTabs()}
+        <iframe class="windy" title="Regenradar von Windy" src=${windyUrl(d.radar.lat, d.radar.lon, d.radar.zoom)}></iframe>
+        <span class="small">Quelle: Windy.com. Der Kartenausschnitt wird dafür an Windy übertragen.</span>
+      </section>`;
+    }
+    const total = this.frames.length || 1;
+    const failed = this.map?.count("failed") ?? 0;
+    const open = (this.map?.count("wait") ?? 0) + (this.map?.count("loading") ?? 0);
     const f = this.frames[this.frameIndex];
     const hasFrames = this.frames.length > 0;
     return html`<section class="card">
+      ${this.sourceTabs()}
+      ${failed === total
+        ? html`<div class="banner wait" role="alert">Der DWD liefert gerade keine Radarbilder. Oben kannst du auf Windy umschalten.</div>`
+        : nothing}
       <div class="mapwrap"><div class="map" role="application" aria-label="Regenradar"></div></div>
       <div class="controls">
         <button class="btn primary" @click=${() => this.togglePlay()} ?disabled=${!hasFrames}>${this.playing ? "Pause" : "Abspielen"}</button>
         <span class="stamp"
-          >${f ? html`${formatHour(f.iso)} Uhr<span class="tag">${f.forecast ? "Vorhersage" : "gemessen"}</span>` : "keine Zeitangaben"}</span
+          >${f ? html`${formatHour(f.iso)} Uhr<span class="tag">${f.forecast ? "Vorhersage" : "gemessen"}</span>` : "neuester Stand"}</span
         >
         <input
           type="range"
@@ -340,7 +403,8 @@ export class WeatherCenterPanel extends LitElement {
         /></label>
       </div>
       <span class="small"
-        >Ebene: ${d.radar.layer}. ${hasFrames ? "" : "Der Dienst meldet keine Zeitangaben, die Karte zeigt dann ggf. nur den neuesten Stand."}
+        >Ebene: ${d.radar.layer}. ${open ? `Lädt noch ${open} von ${total} Bildern.` : failed && failed < total ? `${failed} von ${total} Bildern fehlen.` : ""}
+        ${hasFrames ? "" : "Der Dienst meldet keine Zeitangaben, die Karte zeigt nur den neuesten Stand."}
         Quelle: Deutscher Wetterdienst.</span
       >
     </section>`;

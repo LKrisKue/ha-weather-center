@@ -120,6 +120,16 @@ export const panelStyles = css`
     background: color-mix(in srgb, var(--wc-muted) 12%, transparent);
     z-index: 0;
   }
+  .windy {
+    width: 100%;
+    height: min(70vh, 640px);
+    min-height: 400px;
+    border: 0;
+    border-radius: 12px;
+  }
+  .card > nav.tabs {
+    align-self: flex-start;
+  }
   .controls {
     display: flex;
     flex-wrap: wrap;

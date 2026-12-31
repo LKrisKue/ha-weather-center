@@ -123,6 +123,27 @@ def radar_candidates(layers: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [l for l in layers if pat.search(l["name"]) or pat.search(l["title"])]
 
 
+def bare_name(name: str) -> str:
+    """Name ohne Arbeitsbereich. Der Dienst nennt Ebenen mal „dwd:X“, mal nur „X“."""
+    return name.rsplit(":", 1)[-1]
+
+
+def find_layer(layers: list[dict[str, Any]], name: str) -> dict[str, Any] | None:
+    return next((l for l in layers if bare_name(l["name"]) == bare_name(name)), None)
+
+
+def pick_layer(layers: list[dict[str, Any]], name: str) -> str:
+    """Gewählte Ebene; kennt der Dienst sie nicht, die passendste mit Zeitangabe."""
+    if not layers or find_layer(layers, name):
+        return name
+    timed = [l for l in layers if l.get("time")]
+    for pat in (r"niederschlagsradar", r"radar.*rv|rv.*radar", r"radar"):
+        for l in timed:
+            if re.search(pat, l["name"], re.I):
+                return l["name"]
+    return name
+
+
 # ---------------------------------------------------------------- Radar am Punkt
 
 def point_bbox(lat: float, lon: float, half_deg: float = 0.02) -> str:

@@ -25,6 +25,7 @@ export const baseStyles = css`
     max-width: 1280px;
     margin: 0 auto;
     padding: 20px 24px 48px;
+    padding-top: calc(20px + var(--safe-area-inset-top, env(safe-area-inset-top, 0px)));
     display: flex;
     flex-direction: column;
     gap: 20px;
@@ -35,11 +36,22 @@ export const baseStyles = css`
     align-items: center;
     gap: 16px;
   }
+  button.menu {
+    flex: none;
+    width: 44px;
+    height: 44px;
+    margin-left: -10px;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 50%;
+    background: none;
+  }
   header .titles {
     display: flex;
     flex-direction: column;
     gap: 2px;
-    flex: 1 1 320px;
+    flex: 1 1 200px;
   }
   h1 {
     margin: 0;

@@ -8,6 +8,7 @@ import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
@@ -20,7 +21,9 @@ from .const import (
     CAPS_EVERY,
     DOMAIN,
     EVENT_UPDATED,
+    CAPS_TIMEOUT,
     HTTP_TIMEOUT,
+    LAYER_WMS_URL,
     LEVEL_LABEL,
     NOWCAST_MAX_MIN,
     NOWCAST_STEP_MIN,
@@ -42,6 +45,9 @@ from .logic import (
     parse_time_dimension,
     parse_warncells,
     parse_warnings,
+    bare_name,
+    find_layer,
+    pick_layer,
     radar_candidates,
     rain_summary,
     settings_from_options,
@@ -129,9 +135,9 @@ class WeatherCenter:
 
     # ------------------------------------------------------------------ Abruf
 
-    async def _fetch(self, url: str, *, as_json: bool) -> Any:
+    async def _fetch(self, url: str, *, as_json: bool, timeout: int = HTTP_TIMEOUT) -> Any:
         session = async_get_clientsession(self.hass)
-        async with asyncio.timeout(HTTP_TIMEOUT):
+        async with asyncio.timeout(timeout):
             resp = await session.get(url, headers={"User-Agent": f"HomeAssistant weather_center/{VERSION}"})
             resp.raise_for_status()
             return json.loads(await resp.text()) if as_json else await resp.text()
@@ -196,23 +202,38 @@ class WeatherCenter:
 
     async def _refresh_caps(self) -> None:
         try:
-            xml = await self._fetch(f"{WMS_URL}?service=WMS&version=1.3.0&request=GetCapabilities", as_json=False)
+            xml = await self._fetch(f"{WMS_URL}?service=WMS&version=1.3.0&request=GetCapabilities", as_json=False,
+                                    timeout=CAPS_TIMEOUT)
             self.layers = radar_candidates(parse_capabilities(xml))
             self._ok("caps")
         except Exception as err:  # noqa: BLE001
             self._fail("caps", err)
 
-    def _layer_times(self) -> list[datetime]:
-        name = self.settings["radar_layer"]
-        for layer in self.layers:
-            if layer["name"] == name and layer.get("time"):
+    @property
+    def radar_layer(self) -> str:
+        return pick_layer(self.layers, self.settings["radar_layer"])
+
+    async def _layer_times(self) -> list[datetime]:
+        """Zeitschritte frisch holen: Sie wandern alle fünf Minuten weiter, die Ebenenliste ist Stunden alt."""
+        name = self.radar_layer
+        url = LAYER_WMS_URL.format(layer=quote(bare_name(name)))
+        try:
+            xml = await self._fetch(f"{url}?service=WMS&version=1.3.0&request=GetCapabilities", as_json=False)
+            layer = find_layer(parse_capabilities(xml), name)
+            if layer and layer.get("time"):
                 return parse_time_dimension(layer["time"])
-        return []
+        except Exception as err:  # noqa: BLE001 - dann eben über die Gesamtliste
+            _LOGGER.debug("Zeitschritte für %s nicht einzeln abrufbar: %s", name, err)
+        if dt_util.now().timestamp() - self.updated.get("caps", 0) > RADAR_EVERY / 2:
+            await self._refresh_caps()
+        layer = find_layer(self.layers, name)
+        return parse_time_dimension(layer["time"]) if layer and layer.get("time") else []
 
     async def _refresh_radar(self) -> None:
         cfg = self.settings
         now = dt_util.now()
-        times = self._layer_times()
+        times = await self._layer_times()
+        layer = self.radar_layer
         self.radar_times = [iso_z(t) for t in times if t >= now - timedelta(minutes=90)
                             and t <= now + timedelta(minutes=NOWCAST_MAX_MIN)]
         steps: list[datetime | None]
@@ -227,7 +248,7 @@ class WeatherCenter:
         for when in steps:
             try:
                 payload = await self._fetch(
-                    feature_info_url(cfg["radar_layer"], cfg["latitude"], cfg["longitude"], when), as_json=True
+                    feature_info_url(layer, cfg["latitude"], cfg["longitude"], when), as_json=True
                 )
             except Exception as err:  # noqa: BLE001
                 failed = err
@@ -340,7 +361,7 @@ class WeatherCenter:
             "series": self.series,
             "warnings": self.warnings,
             "warning_level": max_level(self.warnings),
-            "radar": {"layer": cfg["radar_layer"], "times": self.radar_times, "wms": WMS_URL,
+            "radar": {"layer": self.radar_layer, "times": self.radar_times, "wms": WMS_URL,
                       "lat": cfg["latitude"], "lon": cfg["longitude"], "zoom": cfg["map_zoom"]},
             "layers": self.layers,
             "errors": self.errors,

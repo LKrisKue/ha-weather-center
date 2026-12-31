@@ -88,4 +88,5 @@ export interface Hass {
     subscribeEvents(cb: () => void, event: string): Promise<() => void>;
   };
   states: Record<string, HassState>;
+  dockedSidebar?: "docked" | "always_hidden" | "auto";
 }
