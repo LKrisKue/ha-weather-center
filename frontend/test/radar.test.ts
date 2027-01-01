@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { aqiBand, formatMm, formatSnow, formatSpan, rainFill, tempColor, tempSpan, windArrow, windDirection } from "../src/shared/format.ts";
+import { aqiBand, deviceLabel, formatMm, formatSnow, formatSpan, rainFill, tempColor, tempSpan, windArrow, windDirection } from "../src/shared/format.ts";
 import { isNight, sunTimes } from "../src/shared/sun.ts";
 import { windyUrl, wmsImageUrl } from "../src/shared/radar.ts";
 
@@ -75,4 +75,8 @@ test("Schnee und Luftindex", () => {
   assert.equal(aqiBand(20).label, "gut");
   assert.equal(aqiBand(21).label, "ordentlich");
   assert.equal(aqiBand(140).label, "extrem schlecht");
+});
+
+test("Name des Handys", () => {
+  assert.equal(deviceLabel("mobile_app_iphone_kris"), "iPhone Kris");
 });

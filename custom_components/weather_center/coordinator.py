@@ -51,6 +51,7 @@ from .logic import (
     air_url,
     bare_name,
     geocode_url,
+    is_quiet,
     meteo_url,
     parse_air,
     parse_geocode,
@@ -404,10 +405,15 @@ class WeatherCenter:
         cfg = self.settings
         if not cfg["notify"]:
             return
+        # Nachtruhe nur beim direkten Versand, die Benachrichtigungs-Zentrale hat eine eigene. Nichts wird vergessen:
+        # Was nach der Ruhe noch gilt, kommt dann. Ab Stufe 3 wird immer sofort gemeldet.
+        quiet = bool(cfg["notify_targets"]) and cfg["quiet_night"] and is_quiet(dt_util.now().hour)
         if cfg["notify_warnings"]:
             current = {w["id"]: w for w in self.warnings}
             for wid, w in current.items():
                 if wid in self.notified or w["level"] < cfg["warn_min_level"]:
+                    continue
+                if quiet and w["level"] < 3:
                     continue
                 self.notified[wid] = w["expires"] or ""
                 await self._send(
@@ -418,14 +424,35 @@ class WeatherCenter:
             self.notified = {k: v for k, v in self.notified.items() if k in current}
         if cfg["notify_rain"] and self.rain:
             expected = bool(self.rain.get("expected"))
-            if expected and not self.rain_notified:
+            if expected and not self.rain_notified and not quiet:
                 self.rain_notified = True
                 m = self.rain.get("minutes_to_rain")
                 await self._send("weather", "Regen kommt", f"In etwa {m} Minuten beginnt es zu regnen.", "wc_rain")
             elif not expected and not self.rain.get("raining"):
                 self.rain_notified = False
 
+    async def _push(self, title: str, message: str, tag: str, urgent: bool) -> int:
+        """Direkt an die gewählten Handys. Gibt zurück, wie viele Nachrichten angenommen wurden."""
+        data: dict[str, Any] = {"tag": tag, "url": "/wetter", "clickAction": "/wetter", "group": "wetter"}
+        if urgent:
+            data["push"] = {"interruption-level": "time-sensitive"}
+        sent = 0
+        for target in self.settings["notify_targets"]:
+            try:
+                await self.hass.services.async_call(
+                    "notify", target, {"title": title, "message": message, "data": dict(data)}, blocking=True
+                )
+                sent += 1
+            except Exception as err:  # noqa: BLE001 - ein fehlendes Handy darf die anderen nicht aufhalten
+                _LOGGER.warning("Hinweis an notify.%s nicht gesendet: %s", target, err)
+        return sent
+
+    async def async_test_push(self) -> int:
+        return await self._push("Wetter", "Test: Hinweise vom Weather Center kommen an.", "wc_test", False)
+
     async def _send(self, category: str, title: str, message: str, tag: str, urgent: bool = False) -> None:
+        if self.settings["notify_targets"] and await self._push(title, message, tag, urgent):
+            return
         try:
             if self.hass.services.has_service("notification_center", "send"):
                 await self.hass.services.async_call(
@@ -448,7 +475,7 @@ class WeatherCenter:
         keys = (
             "weather_entity", "latitude", "longitude", "radar_layer", "nowcast", "rain_horizon",
             "rain_threshold", "value_scale", "warn_min_level", "notify",
-            "notify_warnings", "notify_rain", "map_zoom", "places",
+            "notify_warnings", "notify_rain", "map_zoom", "places", "notify_targets", "quiet_night",
         )
         self._write_options({k: patch[k] for k in keys if k in patch})
         self.hass.async_create_task(self.async_refresh(force=True))

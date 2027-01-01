@@ -13,6 +13,8 @@ export interface Settings {
   notify_rain: boolean;
   map_zoom: number;
   places: Place[];
+  notify_targets: string[];
+  quiet_night: boolean;
 }
 
 export interface Place {
@@ -126,5 +128,6 @@ export interface Hass {
   };
   states: Record<string, HassState>;
   user?: { is_admin?: boolean };
+  services?: Record<string, Record<string, unknown>>;
   dockedSidebar?: "docked" | "always_hidden" | "auto";
 }

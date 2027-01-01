@@ -313,6 +313,14 @@ export const panelStyles = css`
   .adv .grid2 {
     margin-top: 12px;
   }
+  .targets {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px 0;
+    border-top: 1px solid var(--wc-line);
+    border-bottom: 1px solid var(--wc-line);
+  }
   .place-row {
     display: flex;
     align-items: center;

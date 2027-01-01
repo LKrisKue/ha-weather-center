@@ -16,6 +16,8 @@ from .const import (
     DEFAULT_NOTIFY,
     DEFAULT_NOTIFY_RAIN,
     DEFAULT_NOTIFY_WARN,
+    QUIET_FROM,
+    QUIET_TO,
     DEFAULT_NOWCAST,
     DEFAULT_RADAR_LAYER,
     DEFAULT_RAIN_HORIZON,
@@ -518,6 +520,16 @@ def parse_geocode(payload: Any) -> list[dict[str, Any]]:
     return out
 
 
+def clean_targets(raw: Any) -> list[str]:
+    """Namen von notify-Diensten ohne „notify.“, zum Beispiel mobile_app_iphone."""
+    names = (str(x).removeprefix("notify.") for x in raw) if isinstance(raw, list) else ()
+    return list(dict.fromkeys(n for n in names if re.fullmatch(r"[a-z0-9_]+", n)))[:10]
+
+
+def is_quiet(hour: int) -> bool:
+    return hour >= QUIET_FROM or hour < QUIET_TO
+
+
 def clean_places(raw: Any) -> list[dict[str, Any]]:
     """Gespeicherte Orte prüfen: nur vollständige, ohne Doppelte."""
     out: dict[str, dict[str, Any]] = {}
@@ -558,6 +570,8 @@ def settings_from_options(options: dict[str, Any], default_lat: float, default_l
         "notify": bool(options.get("notify", DEFAULT_NOTIFY)),
         "notify_warnings": bool(options.get("notify_warnings", DEFAULT_NOTIFY_WARN)),
         "notify_rain": bool(options.get("notify_rain", DEFAULT_NOTIFY_RAIN)),
+        "notify_targets": clean_targets(options.get("notify_targets")),
+        "quiet_night": bool(options.get("quiet_night", True)),
         "places": clean_places(options.get("places")),
         "map_zoom": int(num("map_zoom", DEFAULT_MAP_ZOOM, 5, 11)),
     }

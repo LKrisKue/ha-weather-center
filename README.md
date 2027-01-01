@@ -42,7 +42,7 @@ Dienst `weather_center.refresh` holt alles sofort neu. Ereignis `weather_center_
 
 ## Hinweise
 
-Neue Warnungen (ab einer wählbaren Stufe) und optional „Regen kommt“ gehen über `notification_center.send` (Kategorie `weather`, ab Stufe 3 als „Sofort“), sonst als Meldung in Home Assistant. Jede Warnung wird nur einmal gemeldet.
+Neue Warnungen (ab einer wählbaren Stufe) und optional „Regen kommt“ gehen direkt an die in den Einstellungen gewählten Handys (Home-Assistant-App, mit Nachtruhe 22–7 Uhr; ab Stufe 3 immer sofort). Ohne Auswahl laufen sie über `notification_center.send` (Kategorie `weather`), sonst als Meldung in Home Assistant. Jede Warnung wird nur einmal gemeldet.
 
 ## Entwicklung
 

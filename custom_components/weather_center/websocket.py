@@ -28,7 +28,7 @@ def _need(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: 
 
 @callback
 def async_register_websocket(hass: HomeAssistant) -> None:
-    for command in (ws_get, ws_save_settings, ws_refresh, ws_place, ws_find_place):
+    for command in (ws_get, ws_save_settings, ws_refresh, ws_place, ws_find_place, ws_test_push):
         websocket_api.async_register_command(hass, command)
 
 
@@ -86,3 +86,12 @@ async def ws_find_place(
         connection.send_result(msg["id"], {"places": await center.async_find_place(msg["query"])})
     except Exception as err:  # noqa: BLE001
         connection.send_error(msg["id"], "lookup_failed", f"Ortssuche fehlgeschlagen: {err}")
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "weather_center/test_push"})
+@websocket_api.async_response
+async def ws_test_push(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    if (center := _need(hass, connection, msg)) is None:
+        return
+    connection.send_result(msg["id"], {"sent": await center.async_test_push()})

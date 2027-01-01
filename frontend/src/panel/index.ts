@@ -16,6 +16,7 @@ import {
   tempColor,
   tempSpan,
   conditionLabel,
+  deviceLabel,
   formatHour,
   formatTemp,
   formatWhen,
@@ -779,11 +780,36 @@ export class WeatherCenterPanel extends LitElement {
       </section>
       <section class="card">
         <h2>Hinweise</h2>
-        ${this.toggle("Hinweise senden", "Über die Benachrichtigungs-Zentrale, sonst als Meldung in Home Assistant", s.notify, (v) => void this.save({ notify: v }))}
-        ${this.toggle("Bei neuen Warnungen", "Ab der gewählten Stufe, ab Stufe 3 als „Sofort“", s.notify_warnings, (v) => void this.save({ notify_warnings: v }))}
+        ${this.toggle("Hinweise senden", "Wetterwarnungen und Regen für dein Zuhause", s.notify, (v) => void this.save({ notify: v }))}
+        ${this.targetsField(s)}
+        ${this.toggle("Bei neuen Warnungen", "Ab der oben gewählten Stufe", s.notify_warnings, (v) => void this.save({ notify_warnings: v }))}
         ${this.toggle("Wenn Regen kommt", "Einmal, sobald Regen innerhalb des Zeitraums erwartet wird", s.notify_rain, (v) => void this.save({ notify_rain: v }))}
       </section>
     </div>`;
+  }
+
+  private targetsField(s: Settings): TemplateResult {
+    const known = Object.keys(this.hass?.services?.["notify"] ?? {}).filter((n) => n.startsWith("mobile_app_"));
+    const all = [...new Set([...known, ...s.notify_targets])].sort();
+    const set = (name: string, on: boolean) =>
+      void this.save({ notify_targets: on ? [...s.notify_targets, name] : s.notify_targets.filter((n) => n !== name) });
+    return html`<div class="targets">
+      <span class="label">An diese Handys</span>
+      ${all.length
+        ? all.map((n) => this.toggle(deviceLabel(n), known.includes(n) ? "" : "Nicht mehr gefunden. Wurde das Handy umbenannt?", s.notify_targets.includes(n), (v) => set(n, v)))
+        : html`<span class="small">Kein Handy gefunden. Dafür muss die Home-Assistant-App auf dem Handy angemeldet sein.</span>`}
+      ${s.notify_targets.length
+        ? html`${this.toggle("Nachtruhe von 22 bis 7 Uhr", "Warnungen ab Stufe 3 kommen trotzdem sofort", s.quiet_night, (v) => void this.save({ quiet_night: v }))}
+            <div><button class="btn" @click=${() => void this.testPush()}>Test senden</button></div>`
+        : html`<span class="small">Ohne Auswahl laufen Hinweise über die Benachrichtigungs-Zentrale, falls installiert, sonst als Meldung in Home Assistant.</span>`}
+    </div>`;
+  }
+
+  private async testPush(): Promise<void> {
+    const res = await this.call<{ sent: number }>({ type: "weather_center/test_push" });
+    if (!res) return;
+    const n = this.data?.settings.notify_targets.length ?? 0;
+    this.say(res.sent === n ? "Test gesendet" : `Test nur an ${res.sent} von ${n} Handys gesendet`);
   }
 
   private placesCard(s: Settings): TemplateResult {

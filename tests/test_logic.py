@@ -163,3 +163,9 @@ def test_settings_defaults_and_clamping():
         {"latitude": 999, "rain_horizon": 5, "value_scale": 0, "map_zoom": 20}, 52.5, 13.4)
     assert s["latitude"] == 90 and s["rain_horizon"] == 10 and "warncell_id" not in s
     assert s["value_scale"] == 0.001 and s["map_zoom"] == 11
+
+
+def test_targets_are_cleaned_and_night_hours():
+    assert logic.clean_targets(["notify.mobile_app_a", "mobile_app_a", "b c", "", "x"]) == ["mobile_app_a", "x"]
+    assert logic.clean_targets("x") == []
+    assert [logic.is_quiet(h) for h in (21, 22, 3, 6, 7)] == [False, True, True, True, False]

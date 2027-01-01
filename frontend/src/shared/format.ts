@@ -261,3 +261,9 @@ export function formatSnow(cm: number | null | undefined): string {
   if (!cm || cm < 0.1) return "";
   return cm < 0.5 ? "<0,5" : cm < 10 ? cm.toFixed(1).replace(".", ",") : String(Math.round(cm));
 }
+
+/** „mobile_app_iphone_kris“ → „iPhone Kris“ */
+export function deviceLabel(service: string): string {
+  const words = service.replace(/^mobile_app_/, "").split("_").filter(Boolean);
+  return words.map((w) => (w === "iphone" ? "iPhone" : w === "ipad" ? "iPad" : w.charAt(0).toUpperCase() + w.slice(1))).join(" ");
+}
