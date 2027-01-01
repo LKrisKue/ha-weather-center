@@ -40,6 +40,15 @@ import { panelStyles } from "./styles.ts";
 type Tab = "overview" | "radar" | "settings";
 type HourMode = "weather" | "rain" | "wind";
 type Source = "dwd" | "windy";
+type Speed = "slow" | "normal" | "fast";
+
+const SPEEDS: Record<Speed, { label: string; ms: number }> = {
+  slow: { label: "Langsam", ms: 1400 },
+  normal: { label: "Normal", ms: 700 },
+  fast: { label: "Schnell", ms: 350 },
+};
+const HOLD_MS = 1000;
+const SPEED_KEY = "weather_center_radar_speed";
 
 const SOURCE_KEY = "weather_center_radar_source";
 const PLACE_KEY = "weather_center_place";
@@ -85,6 +94,7 @@ export class WeatherCenterPanel extends LitElement {
   @state() private busy = false;
   @state() private hourMode: HourMode = "weather";
   @state() private source: Source = recall(SOURCE_KEY) === "windy" ? "windy" : "dwd";
+  @state() private speed: Speed = recall(SPEED_KEY) in SPEEDS ? (recall(SPEED_KEY) as Speed) : "normal";
   /** Gewählter Ort, leer = Zuhause */
   @state() private place = recall(PLACE_KEY);
   @state() private loadingPlace = false;
@@ -224,21 +234,40 @@ export class WeatherCenterPanel extends LitElement {
   private togglePlay(): void {
     if (this.playing) return this.stop();
     this.playing = true;
-    this.timer = window.setInterval(() => {
-      // Nur fertige Bilder zeigen: auf ladende warten, fehlende überspringen.
-      const n = this.frames.length;
-      for (let step = 1; step < n; step++) {
-        const i = (this.frameIndex + step) % n;
-        const state = this.map?.state(this.frames[i]!.iso);
-        if (state === "failed") continue;
-        if (state === "ready") this.frameIndex = i;
-        return;
-      }
-    }, 700);
+    this.schedule();
+  }
+
+  /** Nächstes Bild nach der gewählten Zeit; am aktuellen und am letzten Bild kurz verweilen. */
+  private schedule(): void {
+    const hold = this.frameIndex === this.frames.length - 1 || this.frameIndex === nowIndex(this.frames);
+    this.timer = window.setTimeout(() => {
+      this.advance();
+      if (this.playing) this.schedule();
+    }, SPEEDS[this.speed].ms + (hold ? HOLD_MS : 0));
+  }
+
+  private advance(): void {
+    // Nur fertige Bilder zeigen: auf ladende warten, fehlende überspringen.
+    const n = this.frames.length;
+    for (let step = 1; step < n; step++) {
+      const i = (this.frameIndex + step) % n;
+      const state = this.map?.state(this.frames[i]!.iso);
+      if (state === "failed") continue;
+      if (state === "ready") this.frameIndex = i;
+      return;
+    }
+  }
+
+  private pickSpeed(speed: Speed): void {
+    this.speed = speed;
+    remember(SPEED_KEY, speed);
+    if (!this.playing) return;
+    window.clearTimeout(this.timer);
+    this.schedule();
   }
 
   private stop(): void {
-    window.clearInterval(this.timer);
+    window.clearTimeout(this.timer);
     this.timer = undefined;
     this.playing = false;
   }
@@ -480,6 +509,9 @@ export class WeatherCenterPanel extends LitElement {
             this.frameIndex = Number((e.target as HTMLInputElement).value);
           }}
         />
+        <div class="speed" role="group" aria-label="Tempo">
+          ${(Object.keys(SPEEDS) as Speed[]).map((k) => html`<button aria-pressed=${this.speed === k} @click=${() => this.pickSpeed(k)}>${SPEEDS[k].label}</button>`)}
+        </div>
         <label class="opacity"
           ><span>Deckkraft</span>
           <input

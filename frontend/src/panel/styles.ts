@@ -127,6 +127,28 @@ export const panelStyles = css`
     align-items: center;
     gap: 12px 16px;
   }
+  .speed {
+    display: flex;
+    flex: 1 1 100%;
+    max-width: 420px;
+    padding: 3px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--wc-muted) 14%, transparent);
+  }
+  .speed button {
+    flex: 1;
+    min-height: 38px;
+    border: 0;
+    border-radius: 999px;
+    background: none;
+    color: var(--wc-muted);
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .speed button[aria-pressed="true"] {
+    background: var(--wc-card);
+    color: var(--primary-text-color, #1d2327);
+  }
   .opacity {
     display: flex;
     align-items: center;
