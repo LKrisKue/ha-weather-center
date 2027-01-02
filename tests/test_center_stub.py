@@ -243,6 +243,9 @@ def test_warnings_notify_once_and_only_from_min_level():
         session.routes = [r for r in session.routes if r[0] != "request=GetFeature&"]
         session.add("request=GetFeature&", {"features": []})
         await c.async_refresh(force=True)
+        assert c.notified  # bis zum Ablauf gemerkt, auch wenn das Handy den Ort wechselt
+        CLOCK["now"] = datetime(2027, 1, 2, tzinfo=UTC)
+        await c._notify_changes()
         assert c.notified == {}
 
     run(go())

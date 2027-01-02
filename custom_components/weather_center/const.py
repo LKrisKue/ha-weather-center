@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "weather_center"
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 
 STORAGE_VERSION = 1
 ENTITY_PREFIX = "weather_center"
@@ -46,6 +46,8 @@ DEFAULT_WARN_MIN_LEVEL = 2
 DEFAULT_NOTIFY = True
 DEFAULT_NOTIFY_WARN = True
 DEFAULT_NOTIFY_RAIN = False
+NEAR_HOME_KM = 3  # so nah gilt ein Handy als zu Hause
+MOVED_KM = 15  # ab hier ist es ein neuer Ort: „Regen kommt“ darf erneut kommen
 QUIET_FROM = 22  # Nachtruhe beim direkten Versand an Handys
 QUIET_TO = 7
 DEFAULT_MAP_ZOOM = 8

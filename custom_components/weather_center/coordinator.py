@@ -12,10 +12,11 @@ from urllib.parse import quote
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
-from homeassistant.util import dt as dt_util
+from homeassistant.util import dt as dt_util, slugify
 
 from .const import (
     AIR_EVERY,
@@ -26,6 +27,8 @@ from .const import (
     CAPS_TIMEOUT,
     HTTP_TIMEOUT,
     LAYER_WMS_URL,
+    MOVED_KM,
+    NEAR_HOME_KM,
     OPEN_METEO,
     PLACE_EVERY,
     LEVEL_LABEL,
@@ -50,6 +53,7 @@ from .logic import (
     parse_warnings,
     air_url,
     bare_name,
+    distance_km,
     geocode_url,
     is_quiet,
     meteo_url,
@@ -57,6 +61,7 @@ from .logic import (
     parse_geocode,
     parse_meteo,
     per_hour,
+    town_from,
     warnings_at_urls,
     find_layer,
     pick_layer,
@@ -81,7 +86,8 @@ class WeatherCenter:
         self.entry = entry
         self._store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
         self.notified: dict[str, str] = {}
-        self.rain_notified = False
+        self.rain_sent: dict[str, list[float]] = {}  # Handy → Ort des letzten Regen-Hinweises
+        self._spots: dict[tuple[float, float, str], tuple[float, Any]] = {}
         self.weather: dict[str, Any] = {}
         self.hourly: list[dict[str, Any]] = []
         self.daily: list[dict[str, Any]] = []
@@ -105,7 +111,7 @@ class WeatherCenter:
     async def async_start(self) -> None:
         data = await self._store.async_load() or {}
         self.notified = {k: str(v) for k, v in data.get("notified", {}).items()}
-        self.rain_notified = bool(data.get("rain_notified", False))
+        self.rain_sent = dict(data.get("rain_sent") or {})
         await self.async_refresh(force=True)
         self._unsub = async_track_time_interval(self.hass, self._tick, timedelta(seconds=TICK_SECONDS))
 
@@ -116,7 +122,7 @@ class WeatherCenter:
         await self._store.async_save(self._dump())
 
     def _dump(self) -> dict[str, Any]:
-        return {"notified": self.notified, "rain_notified": self.rain_notified}
+        return {"notified": self.notified, "rain_sent": self.rain_sent}
 
     @callback
     def async_add_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
@@ -401,43 +407,127 @@ class WeatherCenter:
 
     # ------------------------------------------------------------------ Hinweise
 
+    def _phone_place(self, target: str) -> dict[str, Any]:
+        """Wo ist das Handy gerade? Ohne brauchbaren Standort gilt das Zuhause."""
+        cfg = self.settings
+        home = {"name": "Zuhause", "latitude": cfg["latitude"], "longitude": cfg["longitude"], "home": True}
+        if not cfg["follow_phone"]:
+            return home
+        entry = next(
+            (e for e in self.hass.config_entries.async_entries("mobile_app")
+             if slugify(f"mobile_app_{e.data.get('device_name')}") == target),
+            None,
+        )
+        if entry is None:
+            return home
+        tracker = town = None
+        registry = er.async_get(self.hass)
+        for ent in er.async_entries_for_config_entry(registry, entry.entry_id):
+            state = self.hass.states.get(ent.entity_id)
+            if state is None or state.state in ("unavailable", "unknown"):
+                continue
+            if ent.entity_id.startswith("device_tracker."):
+                tracker = state
+            elif ent.unique_id.endswith("geocoded_location"):
+                town = town_from(state.state, dict(state.attributes))
+        if tracker is None or tracker.state == "home":
+            return home
+        lat, lon = tracker.attributes.get("latitude"), tracker.attributes.get("longitude")
+        if lat is None or lon is None or distance_km(lat, lon, home["latitude"], home["longitude"]) < NEAR_HOME_KM:
+            return home
+        # Auf rund einen Kilometer gerundet: reicht für das Wetter und verrät keine Adresse.
+        place = {"latitude": round(lat, 2), "longitude": round(lon, 2), "home": False}
+        saved = next((p["name"] for p in cfg["places"]
+                      if distance_km(lat, lon, p["latitude"], p["longitude"]) < 10), None)
+        zone = tracker.state if tracker.state != "not_home" else None
+        return {**place, "name": zone or town or saved or "Aktueller Standort"}
+
+    async def _spot(self, place: dict[str, Any], kind: str, every: float, load: Callable[[], Any]) -> Any:
+        """Werte für einen Ort unterwegs, kurz zwischengespeichert. Handys am selben Ort teilen sie sich."""
+        key = (place["latitude"], place["longitude"], kind)
+        now = dt_util.now().timestamp()
+        self._spots = {k: v for k, v in self._spots.items() if now - v[0] < 3600}
+        if key not in self._spots or now - self._spots[key][0] >= every:
+            self._spots[key] = (now, await load())
+        return self._spots[key][1]
+
+    async def _rain_at(self, place: dict[str, Any]) -> dict[str, Any]:
+        now, cfg = dt_util.now(), self.settings
+        times = [t for t in (parse_iso(x) for x in self.radar_times) if t]
+        points, failed = await self._radar_points(
+            self.radar_layer, place["latitude"], place["longitude"], self._radar_steps(times, now), now
+        )
+        if not points:
+            raise failed or ValueError("keine Radarwerte")
+        return rain_summary(points, now, cfg["rain_threshold"], cfg["rain_horizon"])
+
     async def _notify_changes(self) -> None:
         cfg = self.settings
         if not cfg["notify"]:
             return
+        now = dt_util.now()
         # Nachtruhe nur beim direkten Versand, die Benachrichtigungs-Zentrale hat eine eigene. Nichts wird vergessen:
         # Was nach der Ruhe noch gilt, kommt dann. Ab Stufe 3 wird immer sofort gemeldet.
-        quiet = bool(cfg["notify_targets"]) and cfg["quiet_night"] and is_quiet(dt_util.now().hour)
-        if cfg["notify_warnings"]:
-            current = {w["id"]: w for w in self.warnings}
-            for wid, w in current.items():
-                if wid in self.notified or w["level"] < cfg["warn_min_level"]:
+        quiet = bool(cfg["notify_targets"]) and cfg["quiet_night"] and is_quiet(now.hour)
+        # Nachricht → Empfänger; gleiche Nachrichten gehen gesammelt hinaus. None = ohne Handy-Auswahl
+        outbox: dict[tuple[str, str, str, bool], list[str | None]] = {}
+        for target in cfg["notify_targets"] or [None]:
+            if target:
+                place = self._phone_place(target)
+            else:
+                place = {"name": "Zuhause", "latitude": cfg["latitude"], "longitude": cfg["longitude"], "home": True}
+            warnings, rain = self.warnings, self.rain
+            if not place["home"]:
+                try:
+                    lat, lon = place["latitude"], place["longitude"]
+                    warnings = rain = None
+                    if cfg["notify_warnings"]:
+                        warnings = await self._spot(place, "warn", WARN_EVERY, lambda: self._warnings_at(lat, lon))
+                    if cfg["notify_rain"] and not quiet:
+                        rain = await self._spot(place, "rain", RADAR_EVERY, lambda: self._rain_at(place))
+                except Exception as err:  # noqa: BLE001 - nächste Minute erneut
+                    _LOGGER.debug("Wetter für %s nicht abrufbar: %s", place["name"], err)
+            for w in (warnings or []) if cfg["notify_warnings"] else []:
+                key = f"{target}|{w['id']}" if target else w["id"]
+                if key in self.notified or w["id"] in self.notified or w["level"] < cfg["warn_min_level"]:
                     continue
                 if quiet and w["level"] < 3:
                     continue
-                self.notified[wid] = w["expires"] or ""
-                await self._send(
-                    "weather", LEVEL_LABEL.get(w["level"], "Warnung"), w["headline"] or w["event"],
-                    f"wc_warn_{wid}", urgent=w["level"] >= 3,
-                )
-            # abgelaufene vergessen, damit die Liste klein bleibt
-            self.notified = {k: v for k, v in self.notified.items() if k in current}
-        if cfg["notify_rain"] and self.rain:
-            expected = bool(self.rain.get("expected"))
-            if expected and not self.rain_notified and not quiet:
-                self.rain_notified = True
-                m = self.rain.get("minutes_to_rain")
-                await self._send("weather", "Regen kommt", f"In etwa {m} Minuten beginnt es zu regnen.", "wc_rain")
-            elif not expected and not self.rain.get("raining"):
-                self.rain_notified = False
+                self.notified[key] = w["expires"] or (now + timedelta(days=2)).isoformat()
+                title = f"{place['name']}: {LEVEL_LABEL.get(w['level'], 'Warnung')}"
+                msg = (title, w["headline"] or w["event"], f"wc_warn_{w['id']}", w["level"] >= 3)
+                outbox.setdefault(msg, []).append(target)
+            if cfg["notify_rain"] and rain:
+                self._note_rain(target, place, rain, quiet, outbox)
+        # abgelaufene vergessen, damit die Liste klein bleibt
+        self.notified = {k: v for k, v in self.notified.items() if not (t := parse_iso(v)) or t > now}
+        for (title, message, tag, urgent), targets in outbox.items():
+            await self._send("weather", title, message, tag, urgent, [t for t in targets if t])
 
-    async def _push(self, title: str, message: str, tag: str, urgent: bool) -> int:
+    def _note_rain(
+        self, target: str | None, place: dict[str, Any], rain: dict[str, Any], quiet: bool,
+        outbox: dict[tuple[str, str, str, bool], list[str | None]],
+    ) -> None:
+        """Einmal je Regen und Ort. Wer weiterreist, bekommt am neuen Ort wieder einen Hinweis."""
+        key = target or "home"
+        last = self.rain_sent.get(key)
+        if last and distance_km(*last, place["latitude"], place["longitude"]) > MOVED_KM:
+            last = None
+        if rain.get("expected"):
+            if not last and not quiet:
+                self.rain_sent[key] = [place["latitude"], place["longitude"]]
+                text = f"In etwa {rain.get('minutes_to_rain')} Minuten beginnt es zu regnen."
+                outbox.setdefault((f"{place['name']}: Regen kommt", text, "wc_rain", False), []).append(target)
+        elif not rain.get("raining"):
+            self.rain_sent.pop(key, None)
+
+    async def _push(self, title: str, message: str, tag: str, urgent: bool, targets: list[str]) -> int:
         """Direkt an die gewählten Handys. Gibt zurück, wie viele Nachrichten angenommen wurden."""
         data: dict[str, Any] = {"tag": tag, "url": "/wetter", "clickAction": "/wetter", "group": "wetter"}
         if urgent:
             data["push"] = {"interruption-level": "time-sensitive"}
         sent = 0
-        for target in self.settings["notify_targets"]:
+        for target in targets:
             try:
                 await self.hass.services.async_call(
                     "notify", target, {"title": title, "message": message, "data": dict(data)}, blocking=True
@@ -448,10 +538,16 @@ class WeatherCenter:
         return sent
 
     async def async_test_push(self) -> int:
-        return await self._push("Wetter", "Test: Hinweise vom Weather Center kommen an.", "wc_test", False)
+        sent = 0
+        for target in self.settings["notify_targets"]:
+            name = self._phone_place(target)["name"]
+            sent += await self._push(f"{name}: Test", f"Hinweise kommen an. Verwendeter Ort: {name}.", "wc_test", False, [target])
+        return sent
 
-    async def _send(self, category: str, title: str, message: str, tag: str, urgent: bool = False) -> None:
-        if self.settings["notify_targets"] and await self._push(title, message, tag, urgent):
+    async def _send(
+        self, category: str, title: str, message: str, tag: str, urgent: bool, targets: list[str]
+    ) -> None:
+        if targets and await self._push(title, message, tag, urgent, targets):
             return
         try:
             if self.hass.services.has_service("notification_center", "send"):
@@ -475,7 +571,7 @@ class WeatherCenter:
         keys = (
             "weather_entity", "latitude", "longitude", "radar_layer", "nowcast", "rain_horizon",
             "rain_threshold", "value_scale", "warn_min_level", "notify",
-            "notify_warnings", "notify_rain", "map_zoom", "places", "notify_targets", "quiet_night",
+            "notify_warnings", "notify_rain", "map_zoom", "places", "notify_targets", "quiet_night", "follow_phone",
         )
         self._write_options({k: patch[k] for k in keys if k in patch})
         self.hass.async_create_task(self.async_refresh(force=True))

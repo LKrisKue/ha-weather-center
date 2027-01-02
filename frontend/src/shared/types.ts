@@ -15,6 +15,7 @@ export interface Settings {
   places: Place[];
   notify_targets: string[];
   quiet_night: boolean;
+  follow_phone: boolean;
 }
 
 export interface Place {

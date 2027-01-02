@@ -780,7 +780,7 @@ export class WeatherCenterPanel extends LitElement {
       </section>
       <section class="card">
         <h2>Hinweise</h2>
-        ${this.toggle("Hinweise senden", "Wetterwarnungen und Regen für dein Zuhause", s.notify, (v) => void this.save({ notify: v }))}
+        ${this.toggle("Hinweise senden", "Wetterwarnungen und Regen, immer mit Ort", s.notify, (v) => void this.save({ notify: v }))}
         ${this.targetsField(s)}
         ${this.toggle("Bei neuen Warnungen", "Ab der oben gewählten Stufe", s.notify_warnings, (v) => void this.save({ notify_warnings: v }))}
         ${this.toggle("Wenn Regen kommt", "Einmal, sobald Regen innerhalb des Zeitraums erwartet wird", s.notify_rain, (v) => void this.save({ notify_rain: v }))}
@@ -799,7 +799,8 @@ export class WeatherCenterPanel extends LitElement {
         ? all.map((n) => this.toggle(deviceLabel(n), known.includes(n) ? "" : "Nicht mehr gefunden. Wurde das Handy umbenannt?", s.notify_targets.includes(n), (v) => set(n, v)))
         : html`<span class="small">Kein Handy gefunden. Dafür muss die Home-Assistant-App auf dem Handy angemeldet sein.</span>`}
       ${s.notify_targets.length
-        ? html`${this.toggle("Nachtruhe von 22 bis 7 Uhr", "Warnungen ab Stufe 3 kommen trotzdem sofort", s.quiet_night, (v) => void this.save({ quiet_night: v }))}
+        ? html`${this.toggle("Nur für den aktuellen Standort", "Jedes Handy bekommt Hinweise für den Ort, an dem es gerade ist. Ausgeschaltet gelten sie immer für dein Zuhause.", s.follow_phone, (v) => void this.save({ follow_phone: v }))}
+            ${this.toggle("Nachtruhe von 22 bis 7 Uhr", "Warnungen ab Stufe 3 kommen trotzdem sofort", s.quiet_night, (v) => void this.save({ quiet_night: v }))}
             <div><button class="btn" @click=${() => void this.testPush()}>Test senden</button></div>`
         : html`<span class="small">Ohne Auswahl laufen Hinweise über die Benachrichtigungs-Zentrale, falls installiert, sonst als Meldung in Home Assistant.</span>`}
     </div>`;
@@ -815,7 +816,7 @@ export class WeatherCenterPanel extends LitElement {
   private placesCard(s: Settings): TemplateResult {
     return html`<section class="card">
       <h2>Weitere Orte</h2>
-      <span class="small">Oben in Wetter und Radar umschaltbar. Hinweise und Sensoren gelten weiter nur für dein Zuhause.</span>
+      <span class="small">Oben in Wetter und Radar umschaltbar. Sensoren gelten weiter nur für dein Zuhause.</span>
       ${s.places.map(
         (p) => html`<div class="place-row">
           <span class="txt"><span class="label">${p.name}</span><span class="small">${p.region}</span></span>

@@ -5,6 +5,7 @@ Alles, was Antworten des DWD-GeoServers liest oder daraus Aussagen macht.
 
 from __future__ import annotations
 
+import math
 import re
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
@@ -526,6 +527,22 @@ def clean_targets(raw: Any) -> list[str]:
     return list(dict.fromkeys(n for n in names if re.fullmatch(r"[a-z0-9_]+", n)))[:10]
 
 
+def distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Entfernung, für kurze Strecken genau genug."""
+    dy = (lat2 - lat1) * 111.2
+    dx = (lon2 - lon1) * 111.2 * math.cos(math.radians((lat1 + lat2) / 2))
+    return math.hypot(dx, dy)
+
+
+def town_from(state: str, attrs: dict[str, Any]) -> str:
+    """Ort aus dem Adress-Sensor der Handy-App: Merkmal „Locality“, sonst die Zeile mit der Postleitzahl."""
+    for key, value in attrs.items():
+        if key.lower() == "locality" and value and str(value) != "N/A":
+            return str(value)
+    found = re.search(r"^\d{4,5}\s+(.+)$", state or "", re.M)
+    return found.group(1).strip() if found else ""
+
+
 def is_quiet(hour: int) -> bool:
     return hour >= QUIET_FROM or hour < QUIET_TO
 
@@ -571,6 +588,7 @@ def settings_from_options(options: dict[str, Any], default_lat: float, default_l
         "notify_warnings": bool(options.get("notify_warnings", DEFAULT_NOTIFY_WARN)),
         "notify_rain": bool(options.get("notify_rain", DEFAULT_NOTIFY_RAIN)),
         "notify_targets": clean_targets(options.get("notify_targets")),
+        "follow_phone": bool(options.get("follow_phone", True)),
         "quiet_night": bool(options.get("quiet_night", True)),
         "places": clean_places(options.get("places")),
         "map_zoom": int(num("map_zoom", DEFAULT_MAP_ZOOM, 5, 11)),

@@ -45,7 +45,9 @@ def install(clock: dict) -> None:
             self.data = data
 
     _mod("homeassistant.helpers.storage", Store=Store)
-    _mod("homeassistant.util")
+    _mod("homeassistant.helpers.entity_registry")
+    sys.modules["homeassistant.helpers"].entity_registry = sys.modules["homeassistant.helpers.entity_registry"]
+    _mod("homeassistant.util", slugify=lambda x: x.lower().replace("-", "_").replace(" ", "_"))
     _mod("homeassistant.util.dt", now=lambda: clock["now"])
     sys.modules["homeassistant"].util = sys.modules["homeassistant.util"]
     sys.modules["homeassistant.util"].dt = sys.modules["homeassistant.util.dt"]

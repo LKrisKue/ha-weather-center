@@ -169,3 +169,9 @@ def test_targets_are_cleaned_and_night_hours():
     assert logic.clean_targets(["notify.mobile_app_a", "mobile_app_a", "b c", "", "x"]) == ["mobile_app_a", "x"]
     assert logic.clean_targets("x") == []
     assert [logic.is_quiet(h) for h in (21, 22, 3, 6, 7)] == [False, True, True, True, False]
+
+
+def test_distance_and_town():
+    assert 510 < logic.distance_km(52.52, 13.40, 48.78, 9.18) < 513
+    assert logic.town_from("Straße 1\n70327 Stuttgart\nDeutschland", {}) == "Stuttgart"
+    assert logic.town_from("x", {"Locality": "Ulm"}) == "Ulm" and logic.town_from("x", {"Locality": "N/A"}) == ""
