@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "weather_center"
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 
 STORAGE_VERSION = 1
 ENTITY_PREFIX = "weather_center"
@@ -19,7 +19,12 @@ OPEN_METEO = "open_meteo"  # Wert von weather_entity: Zuhause ebenfalls über Op
 METEO_URL = "https://api.open-meteo.com/v1/forecast"
 AIR_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
 GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
+ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
+CLIMATE_YEARS = 10  # „üblich“ meint das Mittel so vieler ganzer Jahre
+CLIMATE_KEEP_DAYS = 180
+CLIMATE_NEAR_KM = 20  # so nah gelten schon geladene Durchschnittswerte mit
 PLACE_EVERY = 600
+MY_PLACE = "me"  # Kennung für „Mein Standort“
 MAX_PLACES = 12
 DEFAULT_RADAR_LAYER = "dwd:Niederschlagsradar"
 

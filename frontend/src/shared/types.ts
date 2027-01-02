@@ -91,7 +91,7 @@ export interface Layer {
 }
 
 export interface Air {
-  now?: { aqi?: number; pm2_5?: number; pm10?: number; no2?: number; o3?: number };
+  now?: { aqi?: number; aqi_yesterday?: number; pm2_5?: number; pm10?: number; no2?: number; o3?: number };
   days?: { datetime: string; aqi: number | null }[];
   /** Stufen je Tag, 0 = keine bis 4 = sehr stark; null außerhalb der Saison */
   pollen?: { name: string; levels: (number | null)[] }[] | null;
@@ -106,6 +106,10 @@ export interface Snapshot {
   hourly: ForecastItem[];
   daily: ForecastItem[];
   air?: Air;
+  /** Üblicher Höchstwert für heute in °C, Mittel der letzten zehn Jahre */
+  normal_high?: number | null;
+  /** Nur bei „Mein Standort“: wo das Handy ist; null, wenn unbekannt */
+  here?: { name: string; home: boolean; country?: string } | null;
   rain: Rain;
   series: SeriesPoint[];
   warnings: Warning[];

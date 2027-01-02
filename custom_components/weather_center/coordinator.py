@@ -21,6 +21,8 @@ from homeassistant.util import dt as dt_util, slugify
 from .const import (
     AIR_EVERY,
     CAPS_EVERY,
+    CLIMATE_KEEP_DAYS,
+    CLIMATE_NEAR_KM,
     ENTITY_PREFIX,
     DOMAIN,
     EVENT_UPDATED,
@@ -28,6 +30,7 @@ from .const import (
     HTTP_TIMEOUT,
     LAYER_WMS_URL,
     MOVED_KM,
+    MY_PLACE,
     NEAR_HOME_KM,
     OPEN_METEO,
     PLACE_EVERY,
@@ -52,12 +55,15 @@ from .logic import (
     parse_time_dimension,
     parse_warnings,
     air_url,
+    archive_url,
     bare_name,
+    country_from,
     distance_km,
     geocode_url,
     is_quiet,
     meteo_url,
     parse_air,
+    parse_climate,
     parse_geocode,
     parse_meteo,
     per_hour,
@@ -105,6 +111,10 @@ class WeatherCenter:
         self._lock = asyncio.Lock()
         self._places: dict[str, tuple[float, dict[str, Any]]] = {}
         self._place_locks: dict[str, asyncio.Lock] = {}
+        self._mine: dict[str, tuple[float, dict[str, Any]]] = {}  # Nutzer → zuletzt gezeigter eigener Standort
+        self.climate: dict[str, dict[str, Any]] = {}  # "52.4,13.6" → {"at": …, "high": {"01-02": 3.9, …}}
+        self._climate_retry: dict[str, float] = {}
+        self.normal_high: float | None = None
 
     # ------------------------------------------------------------------ Lebenszyklus
 
@@ -112,6 +122,7 @@ class WeatherCenter:
         data = await self._store.async_load() or {}
         self.notified = {k: str(v) for k, v in data.get("notified", {}).items()}
         self.rain_sent = dict(data.get("rain_sent") or {})
+        self.climate = dict(data.get("climate") or {})
         await self.async_refresh(force=True)
         self._unsub = async_track_time_interval(self.hass, self._tick, timedelta(seconds=TICK_SECONDS))
 
@@ -122,7 +133,7 @@ class WeatherCenter:
         await self._store.async_save(self._dump())
 
     def _dump(self) -> dict[str, Any]:
-        return {"notified": self.notified, "rain_sent": self.rain_sent}
+        return {"notified": self.notified, "rain_sent": self.rain_sent, "climate": self.climate}
 
     @callback
     def async_add_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
@@ -181,6 +192,8 @@ class WeatherCenter:
             now = dt_util.now().timestamp()
             if self._due_now("weather", WEATHER_EVERY, now, force):
                 await self._refresh_weather()
+                cfg = self.settings
+                self.normal_high = await self._normal_high(cfg["latitude"], cfg["longitude"], self.daily)
             if self._due_now("caps", CAPS_EVERY, now, force):
                 await self._refresh_caps()
             if self._due_now("radar", RADAR_EVERY, now, force):
@@ -238,6 +251,32 @@ class WeatherCenter:
                 setattr(self, attr, [])
                 self._fail(f"forecast_{kind}", err)
         self._ok("weather")
+
+    async def _normal_high(self, lat: float, lon: float, daily: list[dict[str, Any]]) -> float | None:
+        """Üblicher Höchstwert für heute. Die Archivdaten werden nur alle paar Monate je Gegend geholt."""
+        now = dt_util.now()
+        stamp = now.timestamp()
+
+        def near() -> dict[str, Any] | None:
+            for key, item in self.climate.items():
+                if stamp - item["at"] < CLIMATE_KEEP_DAYS * 86400:
+                    if distance_km(lat, lon, *map(float, key.split(","))) < CLIMATE_NEAR_KM:
+                        return item
+            return None
+
+        item, key = near(), f"{lat:.1f},{lon:.1f}"
+        if item is None and stamp >= self._climate_retry.get(key, 0):
+            self._climate_retry[key] = stamp + 3600
+            try:
+                high = parse_climate(await self._fetch(archive_url(lat, lon, now), as_json=True))
+                item = {"at": stamp, "high": high}
+                self.climate[key] = item
+                for old in sorted(self.climate, key=lambda k: self.climate[k]["at"])[:-15]:
+                    del self.climate[old]
+            except Exception as err:  # noqa: BLE001 - dann fehlt nur der Vergleich
+                _LOGGER.debug("Durchschnittswerte nicht abrufbar: %s", err)
+        day = str(daily[0].get("datetime", "")) if daily else ""
+        return item["high"].get(day[5:10]) if item else None
 
     # ------------------------------------------------------------------ Ebenen und Radar
 
@@ -322,17 +361,39 @@ class WeatherCenter:
         return parse_geocode(await self._fetch(geocode_url(query), as_json=True))
 
     async def async_place(self, place_id: str) -> dict[str, Any] | None:
-        """Alles für einen gespeicherten Ort, in derselben Form wie as_dict(). Zehn Minuten zwischengespeichert."""
+        """Alles für einen gespeicherten Ort, in derselben Form wie as_dict()."""
         place = next((p for p in self.settings["places"] if p["id"] == place_id), None)
-        if place is None:
-            return None
-        async with self._place_locks.setdefault(place_id, asyncio.Lock()):
-            at, data = self._places.get(place_id, (0.0, {}))
+        return None if place is None else await self._place_data(place_id, place_id, place)
+
+    async def async_my_place(self, user_id: str) -> dict[str, Any]:
+        """Wetter dort, wo der angemeldete Nutzer gerade ist. „here“ ist leer, wenn Home Assistant das nicht weiß."""
+        place = self._user_place(user_id)
+        if place is None or place["home"]:
+            return {**self.as_dict(), "here": place and {"name": place["name"], "home": True}}
+        now = dt_util.now().timestamp()
+        at, last = self._mine.get(user_id, (0.0, {}))
+        # Unterwegs nicht bei jedem Kilometer alles neu laden
+        if last and now - at < PLACE_EVERY and distance_km(
+            last["latitude"], last["longitude"], place["latitude"], place["longitude"]
+        ) < NEAR_HOME_KM:
+            place = last
+        else:
+            self._mine[user_id] = (now, place)
+        for key in [k for k, v in self._places.items() if k.startswith(f"{MY_PLACE}:") and now - v[0] > 3600]:
+            self._places.pop(key)
+            self._place_locks.pop(key, None)
+        data = await self._place_data(f"{MY_PLACE}:{place['latitude']},{place['longitude']}", MY_PLACE, place)
+        return {**data, "here": {"name": place["name"], "home": False, "country": place["country"]}}
+
+    async def _place_data(self, key: str, place_id: str, place: dict[str, Any]) -> dict[str, Any]:
+        """Zehn Minuten zwischengespeichert."""
+        async with self._place_locks.setdefault(key, asyncio.Lock()):
+            at, data = self._places.get(key, (0.0, {}))
             now = dt_util.now().timestamp()
             if not data or now - at >= PLACE_EVERY:
                 data = await self._load_place(place, data)
                 # nach einem Fehler schon nach einer Minute erneut versuchen
-                self._places[place_id] = (now - (PLACE_EVERY - 60 if data["errors"] else 0), data)
+                self._places[key] = (now - (PLACE_EVERY - 60 if data["errors"] else 0), data)
         base = self.as_dict()
         return {**base, **data, "place": place_id,
                 "radar": {**base["radar"], "lat": place["latitude"], "lon": place["longitude"]}}
@@ -343,7 +404,7 @@ class WeatherCenter:
         errors: dict[str, str] = {}
         out: dict[str, Any] = {"weather": old.get("weather", {}), "hourly": old.get("hourly", []),
                                "daily": old.get("daily", []), "air": old.get("air", {}), "rain": {}, "series": [], "warnings": [],
-                               "warning_level": 0, "errors": errors}
+                               "warning_level": 0, "normal_high": old.get("normal_high"), "errors": errors}
 
         def note(key: str, err: Exception) -> None:
             errors[key] = f"{type(err).__name__}: {err}"[:200]
@@ -354,6 +415,7 @@ class WeatherCenter:
                 out["weather"]["name"] = place["name"]
             except Exception as err:  # noqa: BLE001
                 note("weather", err)
+            out["normal_high"] = await self._normal_high(lat, lon, out["daily"])
 
         async def air() -> None:
             try:
@@ -418,9 +480,25 @@ class WeatherCenter:
              if slugify(f"mobile_app_{e.data.get('device_name')}") == target),
             None,
         )
-        if entry is None:
-            return home
+        return home if entry is None else self._entry_place(entry, home)
+
+    def _user_place(self, user_id: str) -> dict[str, Any] | None:
+        """Standort der Person, die zu diesem Nutzer gehört. None, wenn es keine mit Standort gibt."""
+        cfg = self.settings
+        home = {"name": "Zuhause", "latitude": cfg["latitude"], "longitude": cfg["longitude"], "home": True}
+        person = next((s for s in self.hass.states.async_all("person") if s.attributes.get("user_id") == user_id), None)
+        if person is None or person.state in ("unavailable", "unknown"):
+            return None
+        source = er.async_get(self.hass).async_get(person.attributes.get("source") or "")
+        entry = self.hass.config_entries.async_get_entry(source.config_entry_id or "") if source else None
+        if entry is not None and entry.domain == "mobile_app":
+            return self._entry_place(entry, home)
+        return self._located(person, None, {}, home)
+
+    def _entry_place(self, entry: ConfigEntry, home: dict[str, Any]) -> dict[str, Any]:
+        """Standort eines Handys mit der Home-Assistant-App."""
         tracker = town = None
+        address: dict[str, Any] = {}
         registry = er.async_get(self.hass)
         for ent in er.async_entries_for_config_entry(registry, entry.entry_id):
             state = self.hass.states.get(ent.entity_id)
@@ -429,15 +507,20 @@ class WeatherCenter:
             if ent.entity_id.startswith("device_tracker."):
                 tracker = state
             elif ent.unique_id.endswith("geocoded_location"):
-                town = town_from(state.state, dict(state.attributes))
+                address = dict(state.attributes)
+                town = town_from(state.state, address)
+        return self._located(tracker, town, address, home)
+
+    def _located(self, tracker: Any, town: str | None, address: dict[str, Any], home: dict[str, Any]) -> dict[str, Any]:
         if tracker is None or tracker.state == "home":
             return home
         lat, lon = tracker.attributes.get("latitude"), tracker.attributes.get("longitude")
         if lat is None or lon is None or distance_km(lat, lon, home["latitude"], home["longitude"]) < NEAR_HOME_KM:
             return home
         # Auf rund einen Kilometer gerundet: reicht für das Wetter und verrät keine Adresse.
-        place = {"latitude": round(lat, 2), "longitude": round(lon, 2), "home": False}
-        saved = next((p["name"] for p in cfg["places"]
+        place = {"latitude": round(lat, 2), "longitude": round(lon, 2), "home": False,
+                 "country": country_from(address, lat, lon)}
+        saved = next((p["name"] for p in self.settings["places"]
                       if distance_km(lat, lon, p["latitude"], p["longitude"]) < 10), None)
         zone = tracker.state if tracker.state != "not_home" else None
         return {**place, "name": zone or town or saved or "Aktueller Standort"}
@@ -594,6 +677,7 @@ class WeatherCenter:
             "weather": self.weather,
             "hourly": self.hourly,
             "daily": self.daily,
+            "normal_high": self.normal_high,
             "air": self.air,
             "rain": self.rain,
             "series": self.series,

@@ -267,3 +267,83 @@ export function deviceLabel(service: string): string {
   const words = service.replace(/^mobile_app_/, "").split("_").filter(Boolean);
   return words.map((w) => (w === "iphone" ? "iPhone" : w === "ipad" ? "iPad" : w.charAt(0).toUpperCase() + w.slice(1))).join(" ");
 }
+
+/** Luftindex heute gegen gestern zur selben Zeit. */
+export function aqiTrend(now: number, before: number | undefined): string {
+  if (before === undefined) return "";
+  const diff = now - before;
+  if (Math.abs(diff) < 5) return "Ähnlich wie gestern um diese Zeit.";
+  return diff > 0 ? "Schlechter als gestern um diese Zeit." : "Besser als gestern um diese Zeit.";
+}
+
+/** Stufen des UV-Index nach WHO. */
+export function uvLabel(uv: number): string {
+  const n = Math.round(uv);
+  return n <= 2 ? "niedrig" : n <= 5 ? "mäßig" : n <= 7 ? "hoch" : n <= 10 ? "sehr hoch" : "extrem";
+}
+
+/** Was heute beim UV-Index noch ansteht. Sonnenschutz empfiehlt die WHO ab 3. */
+export function uvAdvice(hours: ForecastItem[], now: Date): string {
+  const today = hours.filter((h) => new Date(h.datetime).toDateString() === now.toDateString());
+  const need = today.filter((h) => Math.round(h.uv_index ?? 0) >= 3).map((h) => new Date(h.datetime).getHours());
+  // Die Werte gelten für die Stunde davor.
+  if (need.length) return `Sonnenschutz nötig bis ${Math.max(...need)} Uhr.`;
+  return "Heute kein Sonnenschutz mehr nötig.";
+}
+
+const COMPASS16 = ["N", "NNO", "NO", "ONO", "O", "OSO", "SO", "SSO", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"];
+
+/** Woher der Wind kommt: Gradzahl und Name auf 16 Richtungen; Text wird übernommen. */
+export function windFrom(dir: number | string | null | undefined): { deg: number; text: string } | null {
+  const name = windDirection(dir);
+  if (!name) return null;
+  const num = Number(dir);
+  if (Number.isNaN(num)) {
+    const i = COMPASS16.indexOf(name);
+    return i < 0 ? null : { deg: i * 22.5, text: name };
+  }
+  const deg = ((Math.round(num) % 360) + 360) % 360;
+  return { deg, text: `${deg}° ${COMPASS16[Math.round(deg / 22.5) % 16]}` };
+}
+
+/** Windstärke nach Beaufort, aus km/h. */
+export function beaufort(kmh: number): { force: number; label: string } {
+  const limits = [1, 6, 12, 20, 29, 39, 50, 62, 75, 89, 103, 118];
+  const names = ["Windstille", "leiser Zug", "leichte Brise", "schwache Brise", "mäßige Brise", "frische Brise", "starker Wind", "steifer Wind", "stürmischer Wind", "Sturm", "schwerer Sturm", "orkanartiger Sturm", "Orkan"];
+  const force = limits.filter((l) => Math.round(kmh) >= l).length;
+  return { force, label: names[force]! };
+}
+
+/** Zahl auf Deutsch: unter 10 mit einer Nachkommastelle, sonst ganz. */
+export function decimal(n: number): string {
+  const text = Math.abs(n) < 9.95 ? n.toFixed(1).replace(/\.0$/, "") : String(Math.round(n));
+  return (text === "-0" ? "0" : text).replace(".", ",").replace("-", "−");
+}
+
+/** Dauer in Worten: „8 Std. 21 Min.“ */
+export function duration(ms: number): string {
+  const min = Math.round(ms / 60_000);
+  const h = Math.floor(min / 60);
+  return [h ? `${h} Std.` : "", min % 60 || !h ? `${min % 60} Min.` : ""].filter(Boolean).join(" ");
+}
+
+/** Änderung des Luftdrucks in drei Stunden. */
+export function pressureTrend(diff: number): { icon: string; text: string } {
+  const by = `${decimal(Math.abs(diff))} hPa in drei Stunden`;
+  if (Math.abs(diff) < 1) return { icon: "mdi:arrow-right", text: "Kaum verändert in den letzten drei Stunden." };
+  const fast = Math.abs(diff) >= 3.5 ? " schnell" : "";
+  return diff > 0 ? { icon: "mdi:arrow-up", text: `Steigt${fast}, ${by}.` } : { icon: "mdi:arrow-down", text: `Fällt${fast}, ${by}.` };
+}
+
+export function visibilityLabel(km: number): string {
+  return km < 1 ? "Nebel" : km < 4 ? "Schlechte Sicht" : km < 10 ? "Mäßige Sicht" : km < 20 ? "Gute Sicht" : "Sehr gute Sicht";
+}
+
+/** Warum sich die Temperatur anders anfühlt. */
+export function feelsText(felt: number, real: number | undefined, windKmh: number | undefined): string {
+  if (real === undefined) return "";
+  const diff = felt - real;
+  if (Math.abs(diff) < 1.5) return "Etwa wie gemessen.";
+  if (diff > 0) return "Wärmer als gemessen.";
+  return windKmh !== undefined && windKmh >= 10 ? "Der Wind macht es kälter." : "Kälter als gemessen.";
+}

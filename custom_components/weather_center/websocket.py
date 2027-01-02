@@ -9,7 +9,7 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 
-from .const import DOMAIN
+from .const import DOMAIN, MY_PLACE
 
 
 def _center(hass: HomeAssistant):
@@ -66,6 +66,9 @@ async def ws_refresh(hass: HomeAssistant, connection: websocket_api.ActiveConnec
 @websocket_api.async_response
 async def ws_place(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
     if (center := _need(hass, connection, msg)) is None:
+        return
+    if msg["place"] == MY_PLACE:
+        connection.send_result(msg["id"], await center.async_my_place(connection.user.id))
         return
     data = await center.async_place(msg["place"])
     if data is None:

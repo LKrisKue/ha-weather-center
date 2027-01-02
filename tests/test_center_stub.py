@@ -423,7 +423,8 @@ def test_place_abroad_and_failures():
         await c.async_refresh(force=True)
         n = len(session.calls)
         d = await c.async_place("48.7823,9.177")  # Open-Meteo nicht erreichbar
-        assert len(session.calls) == n + 2 and "weather" in d["errors"] and d["rain"] == {} and d["warnings"] == []
+        fresh = [u for u in session.calls[n:] if "archive-api" not in u]
+        assert len(fresh) == 2 and "weather" in d["errors"] and d["rain"] == {} and d["warnings"] == []
         CLOCK["now"] += timedelta(seconds=61)
         session.add("api.open-meteo.com", METEO)
         assert (await c.async_place("48.7823,9.177"))["weather"]["temperature"] == 7.1
@@ -489,5 +490,54 @@ def test_snow_and_felt_temperature():
         await c.async_refresh(force=True)
         assert c.weather["snow_depth"] == 7 and c.hourly[0]["snowfall"] == 1.4 and c.hourly[0]["apparent_temperature"] == 2
         assert c.daily[0]["snowfall"] == 3.5 and c.daily[0]["apparent_templow"] == -2
+
+    run(go())
+
+
+def test_air_compares_with_yesterday_and_uv_is_current():
+    hass, entry, session, c = make({"weather_entity": "open_meteo"})
+    CLOCK["now"] = datetime(2027, 1, 1, 12, 0, tzinfo=UTC)
+    session.add("air-quality-api", air_payload())
+    session.add("//api.open-meteo.com", {**METEO, "hourly": {"time": ["2027-01-01T13:00"], "uv_index": [1.4]}})
+
+    async def go():
+        await c.async_refresh(force=True)
+        assert c.air["now"]["aqi"] == 30 and c.air["now"]["aqi_yesterday"] == 35
+        assert len(c.air["days"]) == 1  # gestern taucht in der Übersicht nicht auf
+        assert c.weather["uv_index"] == 1.4 and c.hourly[0]["uv_index"] == 1.4
+
+    run(go())
+
+
+def test_last_hours_and_normal_high():
+    hass, entry, session, c = make({"weather_entity": "open_meteo"})
+    CLOCK["now"] = datetime(2027, 1, 2, 9, 20, tzinfo=UTC)
+    start = datetime(2027, 1, 1)
+    n = 24 * 4
+    hourly = {
+        "time": [(start + timedelta(hours=i)).strftime("%Y-%m-%dT%H:%M") for i in range(n)],
+        "precipitation": [0.5 if i <= 34 else 0.0 for i in range(n)],  # bis 10 Uhr Ortszeit
+        "pressure_msl": [1000 + i * 0.5 for i in range(n)],
+        "visibility": [24140] * n, "dew_point_2m": [1.5] * n,
+    }
+    days = ["2027-01-01", "2027-01-02", "2027-01-03"]
+    daily = {"time": days, "temperature_2m_max": [1, 5, 6], "temperature_2m_min": [0, 1, 2]}
+    session.add("//api.open-meteo.com", {**METEO, "utc_offset_seconds": 3600, "hourly": hourly, "daily": daily})
+    stamps = [(datetime(2016, 1, 1) + timedelta(days=i)).strftime("%Y-%m-%d") for i in range(3653)]
+    session.add("archive-api", {"daily": {"time": stamps, "temperature_2m_max": [None if i == 5 else 3.0 for i in range(3653)]}})
+
+    async def go():
+        await c.async_refresh(force=True)
+        w = c.weather
+        assert w["rain_last_24h"] == 12.0 and w["rain_next_24h"] == 0.0
+        assert w["pressure_trend"] == 1.5 and w["visibility"] == 24.1 and w["dew_point"] == 1.5
+        assert c.daily[0]["datetime"].startswith("2027-01-02")  # gestern fehlt in der Vorhersage
+        assert all("visibility" not in h for h in c.hourly)
+        assert c.as_dict()["normal_high"] == 3.0
+        asked = [u for u in session.calls if "archive-api" in u]
+        assert len(asked) == 1 and "start_date=2016-01-01" in asked[0] and "end_date=2025-12-31" in asked[0]
+        await c.async_refresh(force=True)
+        assert len([u for u in session.calls if "archive-api" in u]) == 1  # aus dem Speicher
+        assert c._dump()["climate"]
 
     run(go())

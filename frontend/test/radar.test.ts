@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { aqiBand, deviceLabel, formatMm, formatSnow, formatSpan, rainFill, tempColor, tempSpan, windArrow, windDirection } from "../src/shared/format.ts";
+import { aqiBand, aqiTrend, beaufort, deviceLabel, formatMm, formatSnow, formatSpan, rainFill, tempColor, tempSpan, uvAdvice, uvLabel, windArrow, windDirection, windFrom } from "../src/shared/format.ts";
 import { isNight, sunTimes } from "../src/shared/sun.ts";
 import { windyUrl, wmsImageUrl } from "../src/shared/radar.ts";
 
@@ -79,4 +79,23 @@ test("Schnee und Luftindex", () => {
 
 test("Name des Handys", () => {
   assert.equal(deviceLabel("mobile_app_iphone_kris"), "iPhone Kris");
+});
+
+test("Wind, UV und Luftvergleich", () => {
+  assert.deepEqual(windFrom(251), { deg: 251, text: "251° WSW" });
+  assert.deepEqual(windFrom("SW"), { deg: 225, text: "SW" });
+  assert.equal(windFrom(359.8)!.text, "0° N");
+  assert.equal(windFrom(null), null);
+  assert.deepEqual(beaufort(0), { force: 0, label: "Windstille" });
+  assert.equal(beaufort(7).force, 2);
+  assert.equal(beaufort(62).force, 8);
+  assert.equal(beaufort(130).label, "Orkan");
+  assert.deepEqual([2.4, 3, 7, 10, 11].map(uvLabel), ["niedrig", "mäßig", "hoch", "sehr hoch", "extrem"]);
+  const now = new Date(2026, 5, 1, 9);
+  const at = (h: number, uv: number) => ({ datetime: new Date(2026, 5, 1, h).toISOString(), uv_index: uv });
+  assert.equal(uvAdvice([at(10, 2), at(13, 6), at(16, 3), at(17, 2)], now), "Sonnenschutz nötig bis 16 Uhr.");
+  assert.equal(uvAdvice([at(17, 1)], now), "Heute kein Sonnenschutz mehr nötig.");
+  assert.equal(aqiTrend(30, 28), "Ähnlich wie gestern um diese Zeit.");
+  assert.equal(aqiTrend(40, 28), "Schlechter als gestern um diese Zeit.");
+  assert.equal(aqiTrend(40, undefined), "");
 });

@@ -6,9 +6,16 @@ import {
   LEVEL_NAME,
   POLLEN_LABEL,
   aqiBand,
+  aqiTrend,
+  beaufort,
   buildFrames,
   dayName,
   dayParts,
+  decimal,
+  duration,
+  feelsText,
+  pressureTrend,
+  visibilityLabel,
   formatMm,
   formatSnow,
   formatSpan,
@@ -26,15 +33,20 @@ import {
   rainBar,
   rainHeadline,
   sortWarnings,
+  uvAdvice,
+  uvLabel,
   windArrow,
   windDirection,
+  windFrom,
   type Frame,
 } from "../shared/format.ts";
 import { windyUrl } from "../shared/radar.ts";
 import { baseStyles } from "../shared/styles.ts";
+import { moonAngle, moonLight, moonName, nextMoon } from "../shared/moon.ts";
 import { isNight, sunTimes } from "../shared/sun.ts";
 import type { ForecastItem, Hass, Place, Settings, Snapshot } from "../shared/types.ts";
 import { RadarMap } from "./map.ts";
+import { moonDisc, scale, sunArc, windRose } from "./gauges.ts";
 import { sceneStyles, sunIcon, weatherIcon, weatherScene } from "./scene.ts";
 import { panelStyles } from "./styles.ts";
 
@@ -52,7 +64,7 @@ const HOLD_MS = 1000;
 const SPEED_KEY = "weather_center_radar_speed";
 
 const SOURCE_KEY = "weather_center_radar_source";
-const PLACE_KEY = "weather_center_place";
+const MY_PLACE = "me";
 
 const bare = (layer: string) => layer.split(":").pop()!;
 const LAYER_LABEL: Record<string, string> = {
@@ -96,8 +108,10 @@ export class WeatherCenterPanel extends LitElement {
   @state() private hourMode: HourMode = "weather";
   @state() private source: Source = recall(SOURCE_KEY) === "windy" ? "windy" : "dwd";
   @state() private speed: Speed = recall(SPEED_KEY) in SPEEDS ? (recall(SPEED_KEY) as Speed) : "normal";
-  /** Gewählter Ort, leer = Zuhause */
-  @state() private place = recall(PLACE_KEY);
+  /** Gewählter Ort, leer = Zuhause. Beim Öffnen immer der eigene Standort. */
+  @state() private place = MY_PLACE;
+  /** Ohne bekannten Standort des Nutzers entfällt „Mein Standort“. */
+  @state() private canLocate = true;
   @state() private loadingPlace = false;
   @state() private found: Omit<Place, "id">[] | null = null;
   @state() private placeQuery = "";
@@ -146,26 +160,29 @@ export class WeatherCenterPanel extends LitElement {
     const snap = await this.call(wanted ? { type: "weather_center/place", place: wanted } : { type: "weather_center/get" });
     if (wanted !== this.place) return; // inzwischen anderer Ort gewählt
     this.loadingPlace = false;
-    if (snap) this.data = snap;
-    else if (wanted && !this.data?.settings.places.some((p) => p.id === wanted)) this.pickPlace(""); // Ort gelöscht
+    if (snap) {
+      this.data = snap;
+      if (wanted === MY_PLACE && !snap.here) {
+        this.canLocate = false;
+        this.place = "";
+      }
+    } else if (wanted && wanted !== MY_PLACE && !this.data?.settings.places.some((p) => p.id === wanted)) this.pickPlace(""); // Ort gelöscht
   }
 
   private pickPlace(id: string): void {
     if (id === this.place && this.data) return;
     this.place = id;
-    remember(PLACE_KEY, id);
     this.loadingPlace = true;
     void this.load();
   }
 
   /** Antworten auf Speichern und Aktualisieren gelten immer fürs Zuhause. */
   private async apply(snap: Snapshot): Promise<void> {
-    if (this.place && snap.settings.places.some((p) => p.id === this.place)) {
+    if (this.place === MY_PLACE || (this.place && snap.settings.places.some((p) => p.id === this.place))) {
       if (this.data) this.data = { ...this.data, settings: snap.settings };
       return this.load();
     }
     this.place = "";
-    remember(PLACE_KEY, "");
     this.data = snap;
   }
 
@@ -345,7 +362,7 @@ export class WeatherCenterPanel extends LitElement {
   private placeBar(d: Snapshot): TemplateResult | typeof nothing {
     const places = d.settings.places;
     const admin = this.hass?.user?.is_admin !== false;
-    if (!places.length && !admin) return nothing;
+    if (!places.length && !admin && !this.canLocate) return nothing;
     const chip = (id: string, label: string, icon?: string) => html`<button
       class="place"
       aria-current=${this.place === id ? "true" : "false"}
@@ -354,7 +371,7 @@ export class WeatherCenterPanel extends LitElement {
       ${icon ? html`<ha-icon icon=${icon}></ha-icon>` : nothing}${label}
     </button>`;
     return html`<nav class="places" aria-label="Orte" aria-busy=${this.loadingPlace}>
-      ${chip("", "Zuhause", "mdi:home")}${places.map((p) => chip(p.id, p.name))}
+      ${this.canLocate ? chip(MY_PLACE, "Mein Standort", "mdi:crosshairs-gps") : nothing}${chip("", "Zuhause", "mdi:home")}${places.map((p) => chip(p.id, p.name))}
       ${admin
         ? html`<button class="place add" aria-label="Ort hinzufügen" @click=${() => this.go("settings")}><ha-icon icon="mdi:plus"></ha-icon>${places.length ? nothing : "Ort"}</button>`
         : nothing}
@@ -363,7 +380,10 @@ export class WeatherCenterPanel extends LitElement {
 
   private overviewView(d: Snapshot): TemplateResult {
     return html`<div class="stack ${this.loadingPlace ? "loading" : ""}">
-      ${this.currentCard(d)} ${d.warnings.length ? this.warningsCard(d) : nothing} ${this.hoursCard(d)} ${this.daysCard(d)} ${this.airCard(d)}
+      ${this.currentCard(d)} ${d.warnings.length ? this.warningsCard(d) : nothing} ${this.hoursCard(d)} ${this.daysCard(d)}
+      <div class="tiles">${this.windCard(d)} ${this.uvCard(d)} ${this.sunCard(d)} ${this.moonCard(d)}</div>
+      ${this.smallTiles(d)}
+      ${this.airCard(d)}
       ${d.series.some((p) => p.mmh > 0) || d.errors["radar"] ? this.rainCard(d) : nothing}
       ${d.warnings.length || !this.inGermany(d) || d.errors["warnings"] ? nothing : this.warningsCard(d)} ${this.errorsCard(d)}
       ${d.place || d.settings.weather_entity === "open_meteo"
@@ -376,6 +396,7 @@ export class WeatherCenterPanel extends LitElement {
   }
 
   private inGermany(d: Snapshot): boolean {
+    if (d.place === MY_PLACE) return d.here?.country === "DE";
     return !d.place || d.settings.places.find((p) => p.id === d.place)?.country === "DE";
   }
 
@@ -626,6 +647,125 @@ export class WeatherCenterPanel extends LitElement {
     </section>`;
   }
 
+  private windCard(d: Snapshot): TemplateResult | typeof nothing {
+    const w = d.weather as Record<string, unknown>;
+    const speed = w["wind_speed"];
+    if (typeof speed !== "number") return nothing;
+    const unit = (w["wind_speed_unit"] as string | undefined) ?? "km/h";
+    const gust = typeof w["wind_gust_speed"] === "number" ? (w["wind_gust_speed"] as number) : d.hourly[0]?.wind_gust_speed;
+    const from = windFrom(w["wind_bearing"] as number | string | undefined);
+    const bft = unit === "km/h" ? beaufort(speed) : null;
+    const rows = [
+      ["Wind", `${Math.round(speed)} ${unit}`],
+      ["Böen", typeof gust === "number" ? `${Math.round(gust)} ${unit}` : ""],
+      ["Richtung", from?.text ?? ""],
+      ["Stärke", bft ? `${bft.force} Bft` : ""],
+    ].filter(([, v]) => v);
+    return html`<section class="card">
+      <h2><ha-icon icon="mdi:weather-windy"></ha-icon>Wind</h2>
+      <div class="wind">
+        <dl class="rows">${rows.map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>
+        ${windRose(from?.deg ?? null, String(Math.round(speed)), unit)}
+      </div>
+      ${bft ? html`<span class="small">${bft.label.charAt(0).toUpperCase() + bft.label.slice(1)}</span>` : nothing}
+    </section>`;
+  }
+
+  private uvCard(d: Snapshot): TemplateResult | typeof nothing {
+    const raw = d.weather["uv_index"];
+    const today = d.daily.find((x) => dayName(x.datetime) === "Heute")?.uv_index;
+    const uv = typeof raw === "number" ? raw : today;
+    if (typeof uv !== "number") return nothing;
+    const hourly = d.hourly.some((h) => typeof h.uv_index === "number");
+    const label = uvLabel(uv);
+    return html`<section class="card">
+      <h2><ha-icon icon="mdi:white-balance-sunny"></ha-icon>UV-Index</h2>
+      <div>
+        <div class="value">${Math.round(uv)} <span>${label.charAt(0).toUpperCase() + label.slice(1)}</span></div>
+        ${scale("uv", (Math.min(uv, 11) / 11) * 100, `UV-Index ${Math.round(uv)}, ${label}`)}
+        <span class="small">${typeof today === "number" && uvLabel(Math.max(today, uv)) === "niedrig" ? "Heute ganztägig niedrig." : html`${typeof today === "number" ? `Höchstwert heute ${Math.round(today)}. ` : ""}${hourly ? uvAdvice(d.hourly, new Date()) : ""}`}</span>
+      </div>
+    </section>`;
+  }
+
+  private sunCard(d: Snapshot): TemplateResult | typeof nothing {
+    const { lat, lon } = d.radar;
+    const now = Date.now();
+    const DAY = 86_400_000;
+    const on = (shift: number) => sunTimes(new Date(now + shift * DAY), lat, lon);
+    const [before, today, after] = [on(-1), on(0), on(1)];
+    if (!today || !before || !after) return nothing;
+    const time = (ms: number) => formatHour(new Date(ms).toISOString());
+    const day = now >= today.rise && now < today.set;
+    const length = today.set - today.rise;
+    const diff = Math.round((length - (before.set - before.rise)) / 60_000);
+    const next = day ? today.set : now < today.rise ? today.rise : after.rise;
+    return html`<section class="card">
+      <h2><ha-icon icon="mdi:weather-sunset"></ha-icon>Sonne</h2>
+      <div>
+        <div class="value">${day ? "Untergang" : "Aufgang"} ${time(next)}</div>
+        <span class="small">in ${duration(next - now)}</span>
+      </div>
+      <div>
+        ${sunArc(day ? (now - today.rise) / length : null)}
+        <div class="ends"><span>Aufgang <b>${time(today.rise)}</b></span><span>Untergang <b>${time(today.set)}</b></span></div>
+      </div>
+      <span class="small">Tageslänge ${duration(length)}${diff ? `, ${Math.abs(diff)} Min. ${diff > 0 ? "länger" : "kürzer"} als gestern` : ", so lang wie gestern"}.</span>
+    </section>`;
+  }
+
+  private moonCard(d: Snapshot): TemplateResult {
+    const now = Date.now();
+    const angle = moonAngle(now);
+    const date = (ms: number) => new Date(ms).toLocaleDateString("de-DE", { weekday: "short", day: "numeric", month: "short" });
+    return html`<section class="card">
+      <h2><ha-icon icon="mdi:moon-waning-crescent"></ha-icon>Mond</h2>
+      <div class="value">${moonName(angle)}</div>
+      <div class="wind moonrow">
+        <dl class="rows">
+          <div><dt>Beleuchtet</dt><dd>${Math.round(moonLight(angle) * 100)} %</dd></div>
+          <div><dt>Neumond</dt><dd>${date(nextMoon(now, 0))}</dd></div>
+          <div><dt>Vollmond</dt><dd>${date(nextMoon(now, 180))}</dd></div>
+        </dl>
+        ${moonDisc(angle, d.radar.lat < 0)}
+      </div>
+    </section>`;
+  }
+
+  /** Kleine Kacheln; was die Quelle nicht liefert, bleibt weg. */
+  private smallTiles(d: Snapshot): TemplateResult | typeof nothing {
+    const num = (key: string) => (typeof d.weather[key] === "number" ? (d.weather[key] as number) : undefined);
+    const unit = (d.weather["temperature_unit"] as string | undefined) ?? "°C";
+    const tiles: TemplateResult[] = [];
+    const add = (icon: string, title: string, value: string, text: string, mark = "") =>
+      tiles.push(html`<section class="card">
+        <h2><ha-icon icon=${icon}></ha-icon>${title}</h2>
+        <div class="value">${value}${mark ? html`<ha-icon class="mark" icon=${mark}></ha-icon>` : nothing}</div>
+        <span class="small">${text}</span>
+      </section>`);
+
+    const felt = num("apparent_temperature");
+    if (felt !== undefined) add("mdi:thermometer", "Gefühlt", formatTemp(felt), feelsText(felt, num("temperature"), num("wind_speed")));
+    const high = d.daily[0]?.temperature;
+    if (typeof d.normal_high === "number" && typeof high === "number" && unit === "°C") {
+      const diff = Math.round(high - d.normal_high);
+      add("mdi:chart-line", "Durchschnitt", `${diff > 0 ? "+" : diff < 0 ? "−" : ""}${Math.abs(diff)}°`, `Heute bis ${formatTemp(high)}, üblich sind ${formatTemp(d.normal_high)}.`);
+    }
+    const last = num("rain_last_24h");
+    const coming = num("rain_next_24h");
+    if (last !== undefined) add("mdi:water", "Niederschlag", `${decimal(last)} mm`, `In den letzten 24 Stunden.${coming === undefined ? "" : coming < 0.05 ? " Danach bleibt es trocken." : ` Nächste 24 Stunden: ${decimal(coming)} mm.`}`);
+    const humidity = num("humidity");
+    const dew = num("dew_point");
+    if (humidity !== undefined) add("mdi:water-percent", "Feuchte", `${Math.round(humidity)} %`, dew === undefined ? "" : `Der Taupunkt liegt bei ${formatTemp(dew)}.`);
+    const pressure = num("pressure");
+    const trend = num("pressure_trend");
+    const tend = trend === undefined ? null : pressureTrend(trend);
+    if (pressure !== undefined) add("mdi:gauge", "Luftdruck", `${Math.round(pressure)} ${(d.weather["pressure_unit"] as string | undefined) ?? "hPa"}`, tend?.text ?? "", tend?.icon);
+    const seen = num("visibility");
+    if (seen !== undefined && (d.weather["visibility_unit"] ?? "km") === "km") add("mdi:eye", "Sichtweite", `${decimal(seen)} km`, `${visibilityLabel(seen)}.`);
+    return tiles.length ? html`<div class="tiles mini">${tiles}</div>` : nothing;
+  }
+
   private airCard(d: Snapshot): TemplateResult | typeof nothing {
     const air = d.air;
     if (!air?.now) return nothing;
@@ -638,9 +778,10 @@ export class WeatherCenterPanel extends LitElement {
     return html`<section class="card">
       <h2>Luft und Pollen</h2>
       ${band
-        ? html`<div class="air">
-              <span class="aqi" style="--c:${band.color}">${Math.round(aqi!)}</span>
-              <div><div class="label">Luft ist ${band.label}</div><span class="small">Europäischer Index, je kleiner, desto besser</span></div>
+        ? html`<div>
+              <div class="value">${band.label.charAt(0).toUpperCase() + band.label.slice(1)}</div>
+              ${scale("aqi", (Math.min(aqi!, 120) / 120) * 100, `Luftindex ${Math.round(aqi!)}, ${band.label}`)}
+              <span class="small">Index ${Math.round(aqi!)}. ${aqiTrend(aqi!, air.now.aqi_yesterday)}</span>
             </div>
             <dl class="air-parts">${parts.map(([k, v]) => html`<div><dt>${k}</dt><dd>${Math.round(v!)} <small>µg/m³</small></dd></div>`)}</dl>`
         : nothing}

@@ -13,6 +13,8 @@ from typing import Any
 from urllib.parse import urlencode
 
 from .const import (
+    ARCHIVE_URL,
+    CLIMATE_YEARS,
     DEFAULT_MAP_ZOOM,
     DEFAULT_NOTIFY,
     DEFAULT_NOTIFY_RAIN,
@@ -344,6 +346,7 @@ _HOURLY = {
     "wind_direction_10m": "wind_bearing", "relative_humidity_2m": "humidity", "dew_point_2m": "dew_point",
     "pressure_msl": "pressure", "cloud_cover": "cloud_coverage",
     "apparent_temperature": "apparent_temperature", "snowfall": "snowfall", "snow_depth": "snow_depth",
+    "uv_index": "uv_index", "visibility": "visibility",
 }
 _DAILY = {
     "temperature_2m_max": "temperature", "temperature_2m_min": "templow", "precipitation_sum": "precipitation",
@@ -369,6 +372,7 @@ def meteo_url(lat: float, lon: float) -> str:
         "daily": ",".join([*_DAILY, "weather_code", "precipitation_hours"]),
         "timezone": "auto",
         "forecast_days": 10,
+        "past_days": 1,  # für die Regenmenge und den Luftdruck der letzten Stunden
     }
     return f"{METEO_URL}?{urlencode(q)}"
 
@@ -409,6 +413,63 @@ def _columns(block: dict[str, Any], names: dict[str, str]) -> list[dict[str, Any
     return rows
 
 
+def _around(rows: list[tuple[datetime, dict[str, Any]]], now: datetime) -> dict[str, Any]:
+    """Was sich aus den Stunden rund um jetzt ergibt: Regenmengen, Luftdruck-Tendenz, Sicht und Taupunkt."""
+    out: dict[str, Any] = {}
+    day = timedelta(hours=24)
+    # Der Wert einer Stunde ist die Summe der Stunde davor.
+    for key, start, end in (("rain_last_24h", now - day, now), ("rain_next_24h", now, now + day)):
+        values = [r["precipitation"] for at, r in rows if start < at <= end and "precipitation" in r]
+        if len(values) >= 23:
+            out[key] = round(sum(values), 1)
+    past = [(at, r) for at, r in rows if at <= now]
+    if not past or now - past[-1][0] > timedelta(hours=1):
+        return out
+    at, row = past[-1]
+    if "visibility" in row:
+        out["visibility"], out["visibility_unit"] = round(row["visibility"] / 1000, 1), "km"
+    if "dew_point" in row:
+        out["dew_point"] = row["dew_point"]
+    before = next((r.get("pressure") for t, r in past if t == at - timedelta(hours=3)), None)
+    if before is not None and "pressure" in row:
+        out["pressure_trend"] = round(row["pressure"] - before, 1)
+    return out
+
+
+def archive_url(lat: float, lon: float, now: datetime) -> str:
+    last = (now - timedelta(days=10)).year - 1  # das Archiv hinkt ein paar Tage hinterher
+    q = {
+        "latitude": f"{lat:.1f}",
+        "longitude": f"{lon:.1f}",
+        "start_date": f"{last - CLIMATE_YEARS + 1}-01-01",
+        "end_date": f"{last}-12-31",
+        "daily": "temperature_2m_max",
+        "timezone": "auto",
+    }
+    return f"{ARCHIVE_URL}?{urlencode(q)}"
+
+
+def parse_climate(payload: dict[str, Any]) -> dict[str, float]:
+    """Üblicher Höchstwert je Kalendertag („01-31“), gemittelt über alle Jahre und je sieben Tage davor und danach."""
+    sums = [[0.0, 0] for _ in range(366)]
+    first = datetime(2024, 1, 1)  # ein Schaltjahr, damit es jeden Tag gibt
+    for stamp, value in zip(payload["daily"]["time"], payload["daily"]["temperature_2m_max"]):
+        if value is None:
+            continue
+        slot = sums[(datetime.fromisoformat(f"2024-{stamp[5:]}") - first).days]
+        slot[0] += value
+        slot[1] += 1
+    out = {}
+    for i in range(366):
+        near = [sums[(i + k) % 366] for k in range(-7, 8)]
+        count = sum(n for _, n in near)
+        if count:
+            out[(first + timedelta(days=i)).strftime("%m-%d")] = round(sum(v for v, _ in near) / count, 1)
+    if not out:
+        raise ValueError("keine Werte im Archiv")
+    return out
+
+
 def parse_meteo(payload: dict[str, Any], now: datetime) -> dict[str, Any]:
     """Antwort von Open-Meteo in dieselbe Form bringen wie Wetter und Vorhersagen aus Home Assistant."""
     offset = timedelta(seconds=payload.get("utc_offset_seconds") or 0)
@@ -419,22 +480,30 @@ def parse_meteo(payload: dict[str, Any], now: datetime) -> dict[str, Any]:
 
     hourly: list[dict[str, Any]] = []
     per_day: dict[str, list[dict[str, Any]]] = {}
+    rows: list[tuple[datetime, dict[str, Any]]] = []
     for row in _columns(payload.get("hourly") or {}, _HOURLY):
         stamp = row.pop("time")
         if "snow_depth" in row:
             row["snow_depth"] = round(row["snow_depth"] * 100, 1)  # m → cm wie der Neuschnee
         per_day.setdefault(stamp[:10], []).append(row)
         at = datetime.fromisoformat(stamp).replace(tzinfo=UTC) - offset
+        rows.append((at, row))
         if at > now - timedelta(hours=1) and len(hourly) < 48:
-            item = {k: v for k, v in row.items() if k not in ("code", "is_day")}
+            item = {k: v for k, v in row.items() if k not in ("code", "is_day", "visibility")}
             hourly.append({"datetime": iso_z(at), "condition": wmo_condition(row.get("code"), row.get("is_day")), **item})
 
     if hourly and "snow_depth" in hourly[0]:
         weather["snow_depth"] = hourly[0]["snow_depth"]
+    if hourly and "uv_index" in hourly[0]:
+        weather["uv_index"] = hourly[0]["uv_index"]
+    weather.update(_around(rows, now))
 
     daily: list[dict[str, Any]] = []
+    today = (now.astimezone(UTC) + offset).strftime("%Y-%m-%d")
     for row in _columns(payload.get("daily") or {}, _DAILY):
         day = row.pop("time")
+        if day < today:
+            continue
         item = {k: v for k, v in row.items() if k not in ("code", "is_day", "wet")}
         if "wet" in row:
             item["precipitation_duration"] = row["wet"] * 3600
@@ -466,6 +535,7 @@ def air_url(lat: float, lon: float) -> str:
         "hourly": ",".join([*_AIR, *POLLEN]),
         "timezone": "auto",
         "forecast_days": 4,
+        "past_days": 1,  # für den Vergleich mit gestern
     }
     return f"{AIR_URL}?{urlencode(q)}"
 
@@ -491,6 +561,9 @@ def parse_air(payload: dict[str, Any], now: datetime) -> dict[str, Any]:
         column = hourly.get(src) or []
         if at is not None and at < len(column) and column[at] is not None:
             current[dst] = column[at]
+    index = hourly.get("european_aqi") or []
+    if at is not None and 24 <= at < len(index) and index[at - 24] is not None:
+        current["aqi_yesterday"] = index[at - 24]
     days = [d for d in sorted({t[:10] for t in stamps}) if d >= local[:10]]
     pollen: list[dict[str, Any]] = []
     for key, (name, limits) in POLLEN.items():
@@ -541,6 +614,14 @@ def town_from(state: str, attrs: dict[str, Any]) -> str:
             return str(value)
     found = re.search(r"^\d{4,5}\s+(.+)$", state or "", re.M)
     return found.group(1).strip() if found else ""
+
+
+def country_from(attrs: dict[str, Any], lat: float, lon: float) -> str:
+    """Land aus dem Adress-Sensor der Handy-App. Fehlt es, zählt grob die Lage: DWD-Daten gibt es nur für Deutschland."""
+    for key, value in attrs.items():
+        if key.lower().replace(" ", "").replace("_", "") == "isocountrycode" and re.fullmatch(r"[A-Za-z]{2}", str(value)):
+            return str(value).upper()
+    return "DE" if 47.2 <= lat <= 55.1 and 5.8 <= lon <= 15.1 else ""
 
 
 def is_quiet(hour: int) -> bool:
